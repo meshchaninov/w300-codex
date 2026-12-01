@@ -90,7 +90,7 @@ def reconnect_idle(control, previous, stopping, *, serial_factory=BluetoothRamSe
 
 
 class VoiceProcess:
-    def __init__(self, output, *, agent_cwd=None):
+    def __init__(self, output, *, agent_cwd=None, auto_approve_tools=False):
         self.events = queue.Queue(maxsize=128)
         self.history = deque(maxlen=256)
         self.seen = set()
@@ -98,6 +98,7 @@ class VoiceProcess:
         self.log = (output / 'voice-client.log').open('w')
         self.write_lock = threading.Lock()
         extra = ['--agent-mode', '--agent-cwd', str(agent_cwd)] if agent_cwd else []
+        if agent_cwd and auto_approve_tools: extra.append('--auto-approve-tools')
         self.process = subprocess.Popen([
             sys.executable, str(ROOT / 'scripts/codex_live_audio.py'),
             '--control-stdin', '--until-stopped', '--hold-audio-until-release',
@@ -179,12 +180,29 @@ class CleanupHeld(RuntimeError):
 
 class DesktopControl:
     """JSON stdin control; never owns or force-kills the native audio lease."""
-    def __init__(self, stopping):
+    def __init__(self, stopping, auto_approve_tools=False):
         self.stopping = stopping
+        self.settings_lock = threading.Lock()
+        self.auto_approve_tools = auto_approve_tools
         self.end_call = threading.Event()
         self.voice = None
         self.thread = threading.Thread(target=self.read, daemon=True)
         self.thread.start()
+
+    def create_voice(self, output, agent_cwd):
+        # Serialize startup with preference changes so the next call cannot miss a toggle.
+        with self.settings_lock:
+            self.voice = VoiceProcess(output, agent_cwd=agent_cwd,
+                                      auto_approve_tools=self.auto_approve_tools)
+            return self.voice
+
+    def set_auto_approve(self, enabled):
+        if type(enabled) is not bool: raise ValueError('Expected boolean auto approval setting')
+        with self.settings_lock:
+            self.auto_approve_tools = enabled
+            if self.voice and self.voice.process.poll() is None:
+                self.voice.agent_response(dict(command='set_auto_approve_tools', enabled=enabled))
+        emit('agent_approval_mode', enabled=enabled)
 
     def read(self):
         try:
@@ -197,6 +215,8 @@ class DesktopControl:
                         self.stopping.set()
                     elif obj.get('command') == 'end_call':
                         self.end_call.set()
+                    elif obj.get('command') == 'set_auto_approve_tools':
+                        self.set_auto_approve(obj.get('enabled'))
                     elif obj.get('command') == 'agent_response' and self.voice:
                         self.voice.agent_response(obj)
                     else:
@@ -424,6 +444,7 @@ def main():
                         help='First call only: prepare silently, then require start on stdin')
     parser.add_argument('--maximum-seconds', type=int, help='Optional first hardware trial limit; normal calls end with Back')
     parser.add_argument('--desktop-control', action='store_true', help='JSON stdin control from the menu-bar app')
+    parser.add_argument('--auto-approve-tools', action='store_true')
     parser.add_argument('--agent-mode', action='store_true')
     parser.add_argument('--agent-cwd', type=Path, default=ROOT)
     args = parser.parse_args()
@@ -447,7 +468,7 @@ def main():
     stopping = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stopping.set())
     signal.signal(signal.SIGTERM, lambda *_: stopping.set())
-    desktop = DesktopControl(stopping) if args.desktop_control else None
+    desktop = DesktopControl(stopping, args.auto_approve_tools) if args.desktop_control else None
     control = BluetoothRamSerial()
     phone = RamPhone(control)
     last_sid = None; previous = None; first_start_confirmed = False
@@ -492,7 +513,7 @@ def main():
                 first_start_confirmed=True
             output = directory / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
             output.mkdir()
-            voice = VoiceProcess(output, agent_cwd=args.agent_cwd) if args.agent_mode else VoiceProcess(output)
+            voice = desktop.create_voice(output, args.agent_cwd) if args.agent_mode else VoiceProcess(output)
             if desktop:
                 desktop.end_call.clear(); desktop.voice = voice
             gateway=SystemHfpGateway(host,control,output,endpoint=endpoint_available) if args.system_gateway else control

@@ -62,7 +62,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let titleLabel = NSTextField(labelWithString: "Не подключён")
     let detailLabel = NSTextField(wrappingLabelWithString: "")
     let folderLabel = NSTextField(labelWithString: "")
-    let modeLabel = NSTextField(wrappingLabelWithString: "Инструменты Codex включены. Доступ за пределами рабочей папки — по запросу в этом окне.")
+    var autoApproveTools = UserDefaults.standard.bool(forKey: "autoApproveTools")
+    let autoApproveButton = NSButton(checkboxWithTitle: "Разрешать инструменты автоматически", target: nil, action: nil)
+    let modeLabel = NSTextField(wrappingLabelWithString: "")
     let transcript = NSTextView()
     let connectButton = NSButton(title: "Подключить", target: nil, action: nil)
     let endButton = NSButton(title: "Завершить звонок", target: nil, action: nil)
@@ -94,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // Offline UI documentation mode: no process, radio, microphone or credentials.
     func showPreview() {
+        autoApproveTools = false; autoApproveButton.isEnabled = false
         workdir = URL(fileURLWithPath: "/Projects/MyAssistant")
         window.title = "W300 Codex — UI preview"
         state.receive(["event": "control_ready", "loader_version": 4])
@@ -158,6 +161,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let folderRow = NSStackView(views: [folderLabel, folderButton]); folderRow.spacing = 8
         folderButton.target = self; folderButton.action = #selector(chooseFolder); folderButton.bezelStyle = .rounded
         stack.addArrangedSubview(folderRow); modeLabel.font = .systemFont(ofSize: 11); modeLabel.textColor = .secondaryLabelColor
+        autoApproveButton.target = self; autoApproveButton.action = #selector(toggleAutoApproveTools)
+        stack.addArrangedSubview(autoApproveButton)
         stack.addArrangedSubview(modeLabel)
         requestBox.orientation = .vertical; requestBox.alignment = .leading; requestBox.spacing = 8; requestBox.isHidden = true
         stack.addArrangedSubview(requestBox)
@@ -179,6 +184,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func render() {
+        autoApproveButton.state = autoApproveTools ? .on : .off
+        modeLabel.stringValue = autoApproveTools
+            ? "Авторазрешения включены: команды, изменения файлов и запрошенный доступ, в том числе вне рабочей папки. Выбор сохраняется. Вопросы с вводом данных и разрешения macOS требуют вашего ответа."
+            : "Инструменты доступны. Дополнительный доступ требует подтверждения. Галочка разрешает команды, файлы и запрошенный доступ автоматически, включая уже ожидающие запросы; выбор сохраняется."
         titleLabel.stringValue = state.needsApproval ? "Нужно ваше решение" : state.title
         detailLabel.stringValue = state.detail; folderLabel.stringValue = workdir.path
         item.button?.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: titleLabel.stringValue)
@@ -225,6 +234,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         do { try input.write(contentsOf: data + Data([10])) }
         catch { log("Команда не отправлена: \(error.localizedDescription)") }
     }
+    @objc func toggleAutoApproveTools() {
+        autoApproveTools = autoApproveButton.state == .on
+        UserDefaults.standard.set(autoApproveTools, forKey: "autoApproveTools")
+        send(["command": "set_auto_approve_tools", "enabled": autoApproveTools])
+        log(autoApproveTools ? "Авторазрешения включены для текущего и следующих разговоров."
+            : "Авторазрешения выключены. Новые запросы требуют подтверждения; уже выданные разрешения не отзываются.")
+        render()
+    }
     @objc func endCall() { send(["command": "end_call"]); log("Запрошено завершение звонка.") }
     @objc func toggleConnection() {
         if process != nil { send(["command": "disconnect"]); state.title = "Отключаемся"; state.detail = "Ждём штатного завершения аудиосеанса."; render(); return }
@@ -235,6 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let child = Process(); let incoming = Pipe(); let outgoing = Pipe(); let errors = Pipe()
         child.executableURL = root.appendingPathComponent("build/voice/venv/bin/python")
         child.arguments = ["-u", root.appendingPathComponent("scripts/bluetooth_conversation.py").path, "--run", "--system-gateway", "--desktop-control", "--agent-mode", "--agent-cwd", workdir.path]
+        if autoApproveTools { child.arguments?.append("--auto-approve-tools") }
         child.currentDirectoryURL = root
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "\(NSHomeDirectory())/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -286,6 +304,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "agent_activity":
             let failed = (row["exit_code"] as? Int ?? 0) != 0 || row["status"] as? String == "failed"
             log((row["phase"] as? String == "started" ? "▶ " : failed ? "✕ " : "✓ ") + (row["text"] as? String ?? "Действие агента"))
+        case "agent_auto_approved": log("Автоматически разрешено: \(row["method"] as? String ?? "инструмент")")
+        case "agent_approval_mode": log(row["enabled"] as? Bool == true ? "Клиент принял настройку авторазрешений." : "Клиент вернулся к ручным разрешениям.")
         case "agent_request": pending.append(row); showNextRequest()
         case "agent_request_resolved":
             let id = row["request_id"] as? String

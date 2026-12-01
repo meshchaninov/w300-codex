@@ -72,6 +72,21 @@ class ArgumentTests(unittest.TestCase):
 
 
 class ControlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_control_updates_approval_mode_and_keeps_manual_questions(self):
+        from voice_agent import ApprovalBridge
+        sent=[]
+        class App:
+            async def send(self, value): sent.append(value)
+        app=App(); agent=ApprovalBridge(lambda *a,**kw:None)
+        await agent.request(app,dict(id=9,method='item/fileChange/requestApproval'))
+        reader=asyncio.StreamReader(); stopped=asyncio.Event(); released=asyncio.Event()
+        reader.feed_data(b'{"command":"set_auto_approve_tools","enabled":true}\n'
+                         b'{"command":"set_auto_approve_tools","enabled":false}\nrelease\n')
+        await watch_control(reader,stopped,released,agent,app)
+        self.assertEqual(sent,[{'id':9,'result':{'decision':'accept'}}])
+        self.assertFalse(agent.auto_approve)
+        self.assertTrue(released.is_set())
+
     async def test_stop_waits_for_native_cleanup_release(self):
         reader=asyncio.StreamReader();stopped=asyncio.Event();released=asyncio.Event()
         task=asyncio.create_task(watch_control(reader,stopped,released))

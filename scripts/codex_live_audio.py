@@ -37,7 +37,11 @@ async def watch_control(reader, stopped, released, agent=None, app=None):
                 return
             elif command.startswith(b'{') and agent is not None:
                 try:
-                    await agent.answer(app, json.loads(command))
+                    message = json.loads(command)
+                    if message.get('command') == 'set_auto_approve_tools':
+                        await agent.set_auto_approve(app, message.get('enabled'))
+                    else:
+                        await agent.answer(app, message)
                 except (ValueError, KeyError, TypeError) as exc:
                     emit('agent_response_error', detail=str(exc))
             else:
@@ -132,7 +136,7 @@ async def run(args):
     process = await asyncio.create_subprocess_exec(
         *server_command(args.agent_mode),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=log)
-    agent = ApprovalBridge(emit) if args.agent_mode else None
+    agent = ApprovalBridge(emit, auto_approve=args.auto_approve_tools) if args.agent_mode else None
     app = AppServer(process, agent.request if agent else None)
     pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
     track = PcmTrack(); pc.addTrack(track)
@@ -330,6 +334,7 @@ def arguments(argv=None):
     parser.add_argument('--hold-audio-until-release', action='store_true', help='Silence/discard speech after stop or backend failure but hold SCO until parent release/EOF or device loss')
     parser.add_argument('--network-check', action='store_true', help='Connect and close WebRTC without opening any audio device')
     parser.add_argument('--network-observe-seconds', type=int, default=0, choices=range(61))
+    parser.add_argument('--auto-approve-tools', action='store_true')
     parser.add_argument('--agent-mode', action='store_true')
     parser.add_argument('--agent-cwd', type=Path, default=ROOT)
     parser.add_argument('--agent-test-text', help='Network-only agent integration probe, no microphone')

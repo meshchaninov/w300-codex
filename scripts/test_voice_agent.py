@@ -59,6 +59,62 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError): await other.answer(self.app, dict(request_id=self.key,action='accept'))
         self.assertEqual(self.app.sent, [])
 
+    async def test_auto_approval_accepts_only_requested_permission_types(self):
+        await self.bridge.set_auto_approve(self.app, True)
+        cases = [
+            ('item/commandExecution/requestApproval', {}, {'decision':'accept'}),
+            ('item/fileChange/requestApproval', {}, {'decision':'accept'}),
+            ('item/permissions/requestApproval', {'permissions':{'network':{'enabled':True},'fileSystem':None}},
+             {'permissions':{'network':{'enabled':True}},'scope':'turn'}),
+            ('mcpServer/elicitation/request', {'requestedSchema':{'type':'object','properties':{}}},
+             {'action':'accept','content':{},'_meta':None}),
+        ]
+        for method, params, result in cases:
+            await self.bridge.request(self.app, dict(id=7,method=method,params=params))
+            self.assertEqual(self.app.sent[-1]['result'], result)
+            self.assertFalse(self.bridge.pending)
+        self.assertEqual(sum(e[0]=='agent_auto_approved' for e in self.events),4)
+        self.assertFalse(any(e[0]=='agent_request' for e in self.events))
+
+    async def test_auto_mode_does_not_invent_answers_or_server_decisions(self):
+        await self.bridge.set_auto_approve(self.app, True)
+        cases = [
+            ('item/tool/requestUserInput', {'questions':[{'id':'folder'}]}),
+            ('item/commandExecution/requestApproval', {'availableDecisions':['decline']}),
+            ('mcpServer/elicitation/request', {'requestedSchema':{'type':'object','properties':{'path':{'type':'string'}}}}),
+            ('mcpServer/elicitation/request', {'mode':'url','url':'https://example.com'}),
+        ]
+        for i,(method,params) in enumerate(cases):
+            await self.bridge.request(self.app,dict(id=i,method=method,params=params))
+        self.assertEqual(self.app.sent,[])
+        self.assertEqual(len(self.bridge.pending),4)
+
+    async def test_toggle_applies_to_pending_and_future_requests(self):
+        await self.request('item/fileChange/requestApproval')
+        await self.bridge.set_auto_approve(self.app, True)
+        self.assertEqual(len(self.app.sent),1)
+        await self.bridge.set_auto_approve(self.app, False)
+        await self.bridge.request(self.app,dict(id=8,method='item/fileChange/requestApproval',params={}))
+        self.assertEqual(len(self.app.sent),1)
+        self.assertEqual(len(self.bridge.pending),1)
+        with self.assertRaises(ValueError): await self.bridge.set_auto_approve(self.app,'false')
+        self.assertFalse(self.bridge.auto_approve)
+
+    async def test_initial_setting_and_manual_race_cannot_double_approve(self):
+        import asyncio
+        bridge=ApprovalBridge(lambda *a,**kw: None,auto_approve=True)
+        await bridge.request(self.app,dict(id=1,method='item/fileChange/requestApproval'))
+        self.assertEqual(len(self.app.sent),1)
+        await self.request_after_reset()
+        results=await asyncio.gather(self.bridge.set_auto_approve(self.app,True),
+            self.bridge.answer(self.app,dict(request_id=self.key,action='accept')),return_exceptions=True)
+        self.assertEqual(len(self.app.sent),1)
+        self.assertFalse(self.bridge.pending)
+
+    async def request_after_reset(self):
+        self.app.sent.clear()
+        await self.request('item/fileChange/requestApproval')
+
     def test_agent_uses_workspace_write_without_replacing_native_base_prompt(self):
         settings=thread_settings(Path(__file__).parent)
         self.assertEqual(settings['sandbox'],'workspace-write')

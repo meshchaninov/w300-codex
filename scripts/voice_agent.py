@@ -1,12 +1,14 @@
 """Codex agent settings and explicit desktop approval routing for live voice."""
 from pathlib import Path
 import uuid
+import asyncio
 
 INSTRUCTIONS = '''Ты Codex на Mac пользователя. Пользователь разговаривает через W300i.
 Выполняй его задачи доступными инструментами: проверяй файлы и состояние компьютера,
 редактируй проект, запускай команды, ищи сведения, когда это нужно для задачи.
 Не выдавай предположения за выполненные действия. Сообщай результат по-русски кратко.
-Для действий вне разрешений запрашивай штатное подтверждение; оно появится в W300 Codex.
+Для действий вне разрешений используй штатный запрос: W300 Codex обработает его
+вручную или автоматически согласно выбранной пользователем настройке.
 Не отправляй сообщения другим людям без явной просьбы. Не меняй прошивку телефона,
 Bluetooth/DSP-загрузчики или сам клиент разговора в ходе звонка без отдельной просьбы.
 Не запускай дополнительных агентов, если пользователь явно этого не попросил.
@@ -19,7 +21,8 @@ VOICE_INSTRUCTIONS = '''Ты голосовой интерфейс Codex, раб
 Промежуточное «Открою» или «Сделаю», старт инструмента и ожидание разрешения —
 не результат. Пока агент работает, говори только «Выполняю» или «Жду разрешения».
 Если ожидается разрешение, скажи,
-что запрос показан в приложении W300 Codex на Mac. Дослушивай, не угадывай слова.
+что запрос показан в приложении W300 Codex на Mac. Не говори, что ждёшь разрешения,
+если запрос уже разрешён автоматически или инструмент уже завершился. Дослушивай, не угадывай слова.
 При перебивании слушай новую реплику. Не говори до вопроса пользователя.'''
 
 APPROVALS = {
@@ -54,8 +57,10 @@ def choose_model(catalog):
 
 
 class ApprovalBridge:
-    def __init__(self, notify):
+    def __init__(self, notify, auto_approve=False):
         self.notify = notify
+        self.auto_approve = auto_approve
+        self.answer_lock = asyncio.Lock()
         self.pending = {}
         self.nonce = uuid.uuid4().hex
 
@@ -67,9 +72,50 @@ class ApprovalBridge:
         key = self.nonce + ':' + str(obj['id'])
         if key in self.pending: raise ValueError('Duplicate pending approval')
         self.pending[key] = obj
-        self.notify('agent_request', request_id=key, method=method, params=obj.get('params', {}))
+        if self.auto_approve and self.automatic_answer(obj) is not None:
+            await self.approve_automatically(app, key)
+        else:
+            self.notify('agent_request', request_id=key, method=method, params=obj.get('params', {}))
+
+    @staticmethod
+    def automatic_answer(obj):
+        method, params = obj['method'], obj.get('params', {})
+        if method in ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval'):
+            offered = params.get('availableDecisions')
+            return dict(action='accept') if not offered or 'accept' in offered else None
+        if method == 'item/permissions/requestApproval':
+            return dict(action='accept')
+        if method == 'mcpServer/elicitation/request':
+            schema = params.get('requestedSchema', {})
+            # Only a plain confirmation: never invent form answers or complete URL flows.
+            if (params.get('mode', 'form') == 'form' and schema.get('type') == 'object'
+                    and schema.get('properties') == {} and not schema.get('required')
+                    and set(schema) <= {'type', 'properties', 'required', 'additionalProperties', 'title', 'description'}):
+                return dict(action='accept', content={})
+        return None
+
+    async def approve_automatically(self, app, key):
+        async with self.answer_lock:
+            obj = self.pending.get(key)
+            if obj is None or not self.auto_approve: return
+            response = self.automatic_answer(obj)
+            if response is None: return
+            await self._answer(app, dict(request_id=key, **response))
+            self.notify('agent_auto_approved', request_id=key, method=obj['method'])
+
+    async def set_auto_approve(self, app, enabled):
+        if type(enabled) is not bool: raise ValueError('Expected boolean auto approval setting')
+        self.auto_approve = enabled
+        for key in list(self.pending):
+            if not enabled: break
+            await self.approve_automatically(app, key)
+
 
     async def answer(self, app, message):
+        async with self.answer_lock:
+            await self._answer(app, message)
+
+    async def _answer(self, app, message):
         key = str(message.get('request_id', ''))
         obj = self.pending.get(key)
         if obj is None: raise ValueError('Approval is no longer pending')

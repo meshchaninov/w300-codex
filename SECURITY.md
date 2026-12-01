@@ -7,8 +7,14 @@ No account tokens are stored in this repository.
 
 Agent tasks use the chosen working directory with `workspace-write` and
 `on-request` approvals. Additional access requests appear in the Mac UI; the
-application does not approve them automatically. macOS permissions remain
-separate. Tool availability depends on the local Codex account/configuration.
+default is manual approval. The **“Разрешать инструменты автоматически”** checkbox
+is off by default and persists locally. Once the user enables it, the bridge
+accepts command/file approvals, requested permission grants (including access
+outside the workspace), and empty MCP confirmation forms. Pending eligible
+requests are also accepted; each automatic decision is logged. Permission grants
+remain turn-scoped. Turning the checkbox off affects new requests, not actions
+or grants already approved. Questions requiring data, MCP URL flows and unknown
+methods are never answered automatically. macOS permissions remain separate. Tool availability depends on the local Codex account/configuration.
 
 Local `build/voice/bluetooth-calls/` reports can contain transcripts, requested
 commands, paths and errors. They are ignored by Git. Do not upload full reports

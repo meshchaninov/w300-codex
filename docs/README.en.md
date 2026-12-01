@@ -3,7 +3,9 @@
 A Sony Ericsson W300i as a Bluetooth voice terminal for Codex on a Mac.
 Native handset code connects its microphone and earpiece to SCO; a macOS menu-bar
 app bridges audio to realtime voice and routes tool requests to a local Codex
-App Server with explicit approvals.
+App Server with manual approvals by default and an opt-in, persistent
+“Разрешать инструменты автоматически” checkbox for automatic tool approvals.
+Data-entry questions and macOS permissions remain manual.
 
 [Main README / screenshots](../README.md) · [Installation](INSTALL.md) ·
 [Architecture](ARCHITECTURE.md) · [Phone requirements](PHONE.md)
