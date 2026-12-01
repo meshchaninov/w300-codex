@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>W300 Bluetooth</string>
+	<key>CFBundleExecutable</key>
+	<string>w300-bluetooth</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.codex.w300.bluetooth</string>
+	<key>CFBundleName</key>
+	<string>W300 Bluetooth</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Connect to your Sony Ericsson W300i and measure its Bluetooth data channel for the voice client.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Connect to your Sony Ericsson W300i for the voice client.</string>
+</dict>
+</plist>

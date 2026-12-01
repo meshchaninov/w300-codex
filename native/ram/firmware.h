@@ -1,0 +1,21 @@
+#define FN(a,t) ((t)(a))
+#define ALLOC FN(0x453dc169,void*(*)(u32,int,int))
+#define FREE FN(0x453dce9d,void(*)(void*))
+#define CREATE_BOOK FN(0x45227cbd,int(*)(Book*,void(*)(Book*),const Page*,const char*,int,void*))
+#define CLOSE_BOOK FN(0x452281e5,void(*)(Book*))
+#define FIND_BOOK FN(0x454b8a55,Book*(*)(int(*)(Book*)))
+#define FOCUS FN(0x45227f01,void(*)(Book*,int))
+#define GOTO FN(0x45227a39,void(*)(Book*,const Page*))
+#define TIMER FN(0x45227055,u16(*)(int,void(*)(u16,void*),void*))
+#define KILL FN(0x452270a5,void(*)(u16*))
+#define TEXT FN(0x45286a45,u32(*)(const u16*,int,int))
+#define TEXT_FREE FN(0x45286c15,void(*)(u32))
+#define LIST FN(0x450f7e39,void*(*)(Book*,int))
+#define LIST_COUNT FN(0x450f8061,void(*)(void*,int))
+/* The public W300 library mislabels 450f8221 as SetNoItemText.
+ * Exact MAIN follows 452646c4 -> 45272494 and stores a byte option,
+ * not a TEXTID. Use the hardware-tested title setter for all phases. */
+#define TITLE FN(0x4511b749,void(*)(void*,u32))
+#define SHOW FN(0x4511b631,void(*)(void*))
+#define GUI_FREE FN(0x4511b3b1,void(*)(void*))
+#define KEY FN(0x45122f99,void(*)(void*,u16,void(*)(Book*,void*)))
