@@ -8,6 +8,8 @@ func needsMCPFields(_ params: [String: Any]) -> Bool {
 struct ClientState {
     var running = false
     var inCall = false
+    var sessionPending = false
+    var needsPhoneRestart = false
     var needsApproval = false
     var title = "Не подключён"
     var detail = "Включите Bluetooth на W300i и запустите клиент."
@@ -19,6 +21,7 @@ struct ClientState {
             running = true; title = "Телефон подключён"
             detail = row["loader_version"] as? Int == 4 ? "Откройте Codex в главном меню W300i. USB не нужен." : "Откройте Codex → USB conversation на W300i. USB не нужен."
         case "preparing_phone":
+            sessionPending = true
             title = row["local_app"] as? Bool == true ? "Подключаем Codex" : "Загрузка приложения"
             detail = row["local_app"] as? Bool == true ? "Приложение установлено в телефоне. Соединяем голосовой канал…" : "Подготавливаем приложение в памяти телефона…"
         case "reusing_verified_phone_app": title = "Подключаем разговор"; detail = "Приложение телефона готово."
@@ -31,7 +34,7 @@ struct ClientState {
         case "voice_call_active": inCall = true; title = "Разговор с Codex"; detail = "Можно говорить. «Назад» на телефоне завершит звонок."
         case "agent_request": needsApproval = true
         case "call_finished":
-            inCall = false; needsApproval = false
+            sessionPending = false; inCall = false; needsApproval = false
             if row["voice_call_reached"] as? Bool == false {
                 title = "Разговор не начался"
                 detail = row["needs_phone_restart"] as? Bool == true
@@ -41,7 +44,14 @@ struct ClientState {
                 title = "Готов к звонку"; detail = "Снова откройте Codex на телефоне — разговор начнётся сам."
             }
         case "waiting_for_phone": title = "Ожидаем телефон"; detail = "Проверяем Bluetooth-соединение."
-        case "cleanup_held": title = "Проверка завершения"; detail = "Телефон ещё не подтвердил восстановление звука. Клиент сохраняет соединение."
+        case "cleanup_held":
+            inCall = false; sessionPending = true
+            title = "Не удалось завершить звук на телефоне"
+            detail = "Можно отключить клиент или выйти. Если восстановление не завершится, потребуется перезапустить W300i с извлечением аккумулятора."
+        case "phone_restart_required":
+            inCall = false; sessionPending = false; needsPhoneRestart = true
+            title = "Перезапустите телефон"
+            detail = row["detail"] as? String ?? "Выключите W300i, выньте аккумулятор на 10 секунд и включите снова."
         default: break
         }
         symbol = needsApproval ? "exclamationmark.bubble" : inCall ? "phone.fill" : "phone.connection"
@@ -195,7 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item.button?.title = " W300"; item.button?.toolTip = titleLabel.stringValue
         item.button?.setAccessibilityLabel("W300 Codex: " + titleLabel.stringValue)
         connectButton.title = process == nil ? "Подключить" : "Отключить"
-        endButton.isEnabled = state.inCall
+        endButton.isEnabled = process != nil && (state.inCall || state.sessionPending)
         folderButton.isEnabled = process == nil
     }
 
@@ -262,9 +272,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async {
                 guard self.process === process else { return }
                 self.process = nil; self.input = nil; self.pending.removeAll(); self.clearRequest()
+                let recovery = self.state.needsPhoneRestart
+                let recoveryDetail = self.state.detail
                 self.state = ClientState()
                 self.state.title = process.terminationStatus == 0 ? "Клиент остановлен" : "Ошибка подключения"
                 self.state.detail = process.terminationStatus == 0 ? "Можно снова подключить телефон." : "Подробности в журнале ниже. Повторный запуск не выполняется автоматически."
+                if recovery {
+                    self.state.needsPhoneRestart = true
+                    self.state.title = "Перезапустите телефон"; self.state.detail = recoveryDetail
+                }
                 self.log("Клиент завершён, код \(process.terminationStatus).")
                 self.render()
                 if self.quitting { NSApp.terminate(nil) }
@@ -272,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         do {
             try child.run(); process = child; input = incoming.fileHandleForWriting
-            state.running = true; state.title = "Подключаем телефон"; state.detail = "Поиск сопряжённого W300i…"; render()
+            state = ClientState(); state.running = true; state.title = "Подключаем телефон"; state.detail = "Поиск сопряжённого W300i…"; render()
             readLines(outgoing.fileHandleForReading, json: true, child: child); readLines(errors.fileHandleForReading, json: false, child: child)
         } catch { log("Не удалось запустить клиент: \(error.localizedDescription)"); state.title = "Ошибка запуска"; render() }
     }
@@ -321,7 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "agent_turn_complete":
             if row["status"] as? String == "failed" { log("Ошибка агента: \(row["error"] ?? "неизвестная причина")") }
         case "agent_error": log("Ошибка агента: \(row["detail"] ?? "неизвестная причина")")
-        case "cleanup_held", "desktop_command_error", "agent_response_error": log(row["detail"] as? String ?? "Нужно проверить состояние клиента.")
+        case "mac_disconnect_unconfirmed", "phone_restart_required", "cleanup_held", "desktop_command_error", "agent_response_error": log(row["detail"] as? String ?? "Нужно проверить состояние клиента.")
         default: break
         }
         state.needsApproval = !pending.isEmpty; render()
@@ -389,7 +405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func quit() {
         if process == nil { NSApp.terminate(nil); return }
         quitting = true; send(["command": "disconnect"])
-        state.title = "Завершаем работу"; state.detail = "Окно закроется после восстановления аудиотракта."; render()
+        state.title = "Завершаем работу"; state.detail = "Останавливаем разговор. Если телефон не подтвердит восстановление звука, закроем клиент с требованием перезапустить W300i."; render()
     }
 }
 
@@ -401,6 +417,10 @@ if CommandLine.arguments.contains("--self-test") {
     state.receive(["event": "call_finished"]); assert(!state.inCall && !state.needsApproval)
     state.receive(["event": "call_finished", "voice_call_reached": false, "needs_phone_restart": true])
     assert(state.title == "Разговор не начался" && state.detail.contains("аккумулятор"))
+    state.receive(["event": "preparing_phone"]); assert(state.sessionPending)
+    state.receive(["event": "cleanup_held"]); assert(state.sessionPending && !state.inCall)
+    state.receive(["event": "phone_restart_required", "detail": "restart handset"])
+    assert(state.needsPhoneRestart && !state.sessionPending && !state.inCall)
     assert(!needsMCPFields(["requestedSchema": ["type": "object", "properties": [String: Any]()]]))
     assert(needsMCPFields(["requestedSchema": ["type": "object", "properties": ["name": ["type": "string"]]]]))
     print("Menu-bar state tests passed; no Bluetooth or audio used.")

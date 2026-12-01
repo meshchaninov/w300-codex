@@ -53,6 +53,14 @@ class Tests(unittest.TestCase):
     def commands(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
+    def test_cancelled_connection_never_waits_for_full_ready_timeout(self):
+        import time
+        began=time.monotonic()
+        with self.assertRaises(InterruptedError):
+            self.create(cancelled=lambda:True,ready_timeout=200)
+        self.assertLess(time.monotonic()-began,6)
+        self.assertEqual(self.commands(),[])
+
     def test_identify_then_state(self):
         with self.create() as serial:
             phone = RamPhone(serial)

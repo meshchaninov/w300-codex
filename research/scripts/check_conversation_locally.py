@@ -23,10 +23,11 @@ class SilentVoice(LocalAudioLease):
         super().__init__(output, [str(ROOT/'build/bluetooth/w300-audio-stream'),
             '--until-stopped', '--input-gain', '1', '--output-gain', '0',
             '--device-output-volume', '0.85'])
-    def wait(self, event, timeout):
+    def wait(self, event, timeout, cancelled=lambda: False):
+        if cancelled(): raise InterruptedError('Local preparation cancelled')
         if event == 'network_ready':
             return  # Intentionally no remote service exists in this probe.
-        return super().wait(event, timeout)
+        return super().wait(event, timeout, cancelled=cancelled)
 
 
 def main():

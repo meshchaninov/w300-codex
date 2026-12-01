@@ -1,8 +1,9 @@
 """Bluetooth-only Codex call supervisor. No USB, OBEX, or flash operations.
 
 Run explicitly with --run. Native code is prepared on opening the resident
-screen. Audio is released only after native cleanup proof. Uncertain cleanup
-retains the live endpoint and stops forwarding speech instead of force-closing.
+screen. Normal release waits for native cleanup proof. Uncertain cleanup retains the
+endpoint until proof, device loss or explicit bounded user shutdown; an unproved
+shutdown requires a handset restart and never retries a native mutation.
 """
 import argparse
 from collections import deque
@@ -103,7 +104,7 @@ class VoiceProcess:
             sys.executable, str(ROOT / 'scripts/codex_live_audio.py'),
             '--control-stdin', '--until-stopped', '--hold-audio-until-release',
             '--output', str(output), *extra], cwd=ROOT, stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1)
+            stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1, start_new_session=True)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 
@@ -126,9 +127,10 @@ class VoiceProcess:
             self.seen.add(event.get('event'))
         return set(self.seen)
 
-    def wait(self, event, timeout):
+    def wait(self, event, timeout, cancelled=lambda: False):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
+            if cancelled(): raise InterruptedError("Voice preparation cancelled")
             if event in self.poll(): return
             if self.process.poll() is not None:
                 raise RuntimeError('Voice process ended before ' + event)
@@ -166,16 +168,25 @@ class VoiceProcess:
         except (BrokenPipeError, OSError): pass
         try: self.process.wait(timeout=15)
         except subprocess.TimeoutExpired:
-            self.process.terminate()
+            # This child owns a fresh process group, including its app-server
+            # and CoreAudio pipe. Never leave those descendants orphaned.
+            try: os.killpg(self.process.pid, signal.SIGTERM)
+            except ProcessLookupError: pass
             try: self.process.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                self.process.kill(); self.process.wait()
+                try: os.killpg(self.process.pid, signal.SIGKILL)
+                except ProcessLookupError: pass
+                self.process.wait()
         self.reader.join(timeout=1)
         self.process.stdout.close(); self.log.close()
 
 
 class CleanupHeld(RuntimeError):
-    """Caller must retain voice/control ownership until cleanup can be observed."""
+    """Retain ownership for recovery or a bounded explicit user shutdown."""
+
+
+class PhoneRecoveryRequired(RuntimeError):
+    """Mac resources closed by user request; handset cleanup remains unproved."""
 
 
 class DesktopControl:
@@ -334,11 +345,20 @@ class CallRunner:
         return self.report
 
     def run(self):
-        self.voice.wait('network_ready', 45)
+        try:
+            self.voice.wait('network_ready', 45, cancelled=self.stop_requested)
+            if self.stop_requested(): raise InterruptedError('Call cancelled before native start')
+        except InterruptedError:
+            self.stop_speech(); self.voice.reap(); self.voice_released = True
+            self.host.cleanup_verified = True  # No native START was sent in this session.
+            self.report.update(status='cancelled_before_audio', native_cleanup_verified=True,
+                               audio_started=False, voice_call_reached=False, needs_phone_restart=False)
+            return self.report
         try:
             self.host.start()
             started = self.clock()
             stopping = False
+            stopping_since = None
             while True:
                 observation = self.host.termination()
                 status = observation.get('status', {})
@@ -348,7 +368,7 @@ class CallRunner:
                     self.last_phone_status = status.copy()
                 if observation['native_cleanup_verified']:
                     return self.release(observation)
-                phase = status.get('phase')
+                phase = 13 if observation.get('restart_pending') else status.get('phase')
                 if phase in STOPPING_PHASES:
                     self.stop_speech()
                 if (hasattr(self.host,'path_diagnostics') and
@@ -380,7 +400,10 @@ class CallRunner:
                 if self.maximum_seconds is not None and self.live_at is not None and self.clock() - self.live_at >= self.maximum_seconds:
                     stopping = True
                 if stopping:
+                    if stopping_since is None: stopping_since = self.clock()
                     self.stop_speech()
+                    if self.clock() - stopping_since >= 15:
+                        raise CleanupHeld('Native cleanup did not complete within 15 seconds')
                     if observation['screen_open'] and phase in STOPPABLE_PHASES and not self.host.stop_attempted:
                         self.host.stop()
                     if phase == 12:
@@ -409,10 +432,35 @@ class CallRunner:
             # blanket stop/restart or endpoint release in an exception handler.
             raise CleanupHeld(str(exc)) from exc
 
-    def await_cleanup(self):
-        """Read-only recovery; no mutation retry after an ambiguous failure."""
+    def abandon_for_shutdown(self):
+        """Honor an explicit stop without claiming the handset was restored.
+
+        Only Mac-owned processes are released. No new native mutation, firmware
+        replacement or automatic retry is allowed on this exit path.
+        """
         self.stop_speech()
+        self.report.update(status='phone_restart_required', needs_phone_restart=not self.report['native_cleanup_verified'],
+                           voice_call_reached=self.live_at is not None,
+                           audio_started=self.audio_started, shutdown_requested=True)
+        if not self.voice_released:
+            self.voice.reap(); self.voice_released = True
+        self.report['mac_audio_released'] = True
+        if self.report['native_cleanup_verified']:
+            if self.cleanup_observation and self.cleanup_observation['screen_open']:
+                self.host.release()
+            self.report['status'] = 'mac_disconnect_unconfirmed'
+            raise PhoneRecoveryRequired('Аудиотракт телефона восстановлен; ожидание отключения Mac прекращено по вашей команде.')
+        raise PhoneRecoveryRequired('Аудиотракт телефона не восстановлен. Выключите W300i, выньте аккумулятор на 10 секунд и включите снова.')
+
+    def await_cleanup(self):
+        """Observe late cleanup; explicit user stop has a bounded grace period."""
+        self.stop_speech()
+        requested_at = None
         while True:
+            if self.stop_requested():
+                if requested_at is None: requested_at = self.clock()
+                if self.clock() - requested_at >= 10:
+                    self.abandon_for_shutdown()
             if self.report['native_cleanup_verified']:
                 try:
                     return self.release(self.cleanup_observation)
@@ -424,14 +472,15 @@ class CallRunner:
                 if observation['native_cleanup_verified']:
                     return self.release(observation)
                 status = observation.get('status', {})
-                if (observation['screen_open'] and status.get('phase') in STOPPABLE_PHASES and
+                phase = 13 if observation.get('restart_pending') else status.get('phase')
+                if (observation['screen_open'] and phase in STOPPABLE_PHASES and
                         not self.host.failed and not self.host.stop_attempted):
                     self.host.stop()  # A new STOP, never a retry of failed START/STOP.
             except (RuntimeError, ValueError, OSError):
                 pass
             if self.voice.finished() and self.audio_started:
                 self.report['audio_child_already_ended'] = True
-                raise CleanupHeld('Native cleanup unconfirmed; audio child ended independently')
+                self.abandon_for_shutdown()
             self.sleep(1)
 
 
@@ -469,7 +518,12 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: stopping.set())
     signal.signal(signal.SIGTERM, lambda *_: stopping.set())
     desktop = DesktopControl(stopping, args.auto_approve_tools) if args.desktop_control else None
-    control = BluetoothRamSerial()
+    try:
+        control = BluetoothRamSerial(cancelled=stopping.is_set)
+    except InterruptedError:
+        emit('connection_cancelled', audio_started=False)
+        lock.close(); return
+    control.cancelled = lambda: False
     phone = RamPhone(control)
     last_sid = None; previous = None; first_start_confirmed = False
     try:
@@ -497,13 +551,14 @@ def main():
             if state['mode'] not in (0, 1):
                 raise RuntimeError('A foreign RAM module is active; refusing replacement')
             last_sid = state['sid']
+            if desktop: desktop.end_call.clear()
             host = ConversationHost(phone, bundle)
             if previous is not None and host.resume(previous):
                 emit('reusing_verified_phone_app', sid=last_sid)
             else:
                 emit('preparing_phone', sid=last_sid, local_app=phone.version == 4)
                 host.prepare()
-            if stopping.is_set(): break
+            if stopping.is_set() or (desktop and desktop.end_call.is_set()): break
             if args.wait_for_start and not first_start_confirmed:
                 emit('ready_to_start', audio_started=False, microphone_started=False,
                      instruction='Send start on stdin when the user is ready')
@@ -515,7 +570,7 @@ def main():
             output.mkdir()
             voice = desktop.create_voice(output, args.agent_cwd) if args.agent_mode else VoiceProcess(output)
             if desktop:
-                desktop.end_call.clear(); desktop.voice = voice
+                desktop.voice = voice
             gateway=SystemHfpGateway(host,control,output,endpoint=endpoint_available) if args.system_gateway else control
             runner = CallRunner(host, gateway, voice, stop_requested=lambda: stopping.is_set() or bool(desktop and desktop.end_call.is_set()),
                                 maximum_seconds=args.maximum_seconds)
@@ -524,7 +579,12 @@ def main():
             except CleanupHeld as exc:
                 (output / 'supervisor-report.json').write_text(json.dumps(runner.report,indent=2,ensure_ascii=False)+'\n')
                 emit('cleanup_held', detail=str(exc), endpoint_force_closed=False)
-                runner.await_cleanup()
+                try:
+                    runner.await_cleanup()
+                except PhoneRecoveryRequired as recovery:
+                    emit('phone_restart_required' if runner.report.get('needs_phone_restart') else 'mac_disconnect_unconfirmed',
+                         detail=str(recovery), report=str(output / 'supervisor-report.json'))
+                    break
             except BaseException:
                 if not host.start_attempted: voice.reap()
                 raise

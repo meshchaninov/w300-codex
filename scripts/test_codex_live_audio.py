@@ -2,7 +2,7 @@ import asyncio
 import json
 import unittest
 
-from codex_live_audio import AppServer,arguments,watch_control,wait_audio_release
+from codex_live_audio import AppServer,arguments,watch_control,wait_audio_release,wait_audio_start
 from contextlib import redirect_stderr
 from io import StringIO
 
@@ -72,6 +72,21 @@ class ArgumentTests(unittest.TestCase):
 
 
 class ControlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_setting_change_before_start_does_not_abort_call_or_start_mic(self):
+        from voice_agent import ApprovalBridge
+        agent=ApprovalBridge(lambda *a,**kw:None)
+        reader=asyncio.StreamReader()
+        reader.feed_data(b'{"command":"set_auto_approve_tools","enabled":true}\n')
+        task=asyncio.create_task(wait_audio_start(reader,agent,None))
+        await asyncio.sleep(0)
+        self.assertFalse(task.done());self.assertTrue(agent.auto_approve)
+        reader.feed_data(b'start\n')
+        self.assertTrue(await task)
+
+    async def test_stop_before_start_cancels_without_microphone(self):
+        reader=asyncio.StreamReader();reader.feed_data(b'stop\n')
+        self.assertFalse(await wait_audio_start(reader))
+
     async def test_control_updates_approval_mode_and_keeps_manual_questions(self):
         from voice_agent import ApprovalBridge
         sent=[]

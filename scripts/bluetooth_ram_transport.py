@@ -23,7 +23,8 @@ class AtCommandRejected(RuntimeError):
 
 
 class BluetoothRamSerial:
-    def __init__(self, *, command=None, ready_timeout=200, query_timeout=10):
+    def __init__(self, *, command=None, ready_timeout=200, query_timeout=10, cancelled=None):
+        self.cancelled = cancelled or (lambda: False)
         self.closed = False
         self.ram_protocol_verified = False
         self.sequence = 0
@@ -50,9 +51,11 @@ class BluetoothRamSerial:
     def _read(self, timeout):
         deadline = time.monotonic() + timeout
         while b'\n' not in self.pending:
+            if self.cancelled(): raise InterruptedError('Bluetooth connection cancelled')
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or not self.selector.select(remaining):
+            if remaining <= 0:
                 raise TimeoutError('Bluetooth control reply timed out; command not retried')
+            if not self.selector.select(min(remaining, .1)): continue
             chunk = os.read(self.process.stdout.fileno(), 4096)
             if not chunk:
                 raise EOFError('Bluetooth control helper closed')
@@ -141,7 +144,7 @@ class BluetoothRamSerial:
             except (OSError, ValueError):
                 pass
             try:
-                self.process.wait(timeout=15)
+                self.process.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self.process.terminate()
                 try:

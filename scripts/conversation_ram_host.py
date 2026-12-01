@@ -99,6 +99,8 @@ class ConversationHost:
         self.cleanup_verified = False
         self.failed = False
         self.progress = []
+        self.current_generation_seen = False
+        self.restart_pending_observed = False
 
     def idle_service_identity(self):
         """Capture our active but audio-idle service before a planned reconnect.
@@ -238,7 +240,11 @@ class ConversationHost:
     def status(self):
         if not self.prepared or not self.start_attempted:
             raise RuntimeError('Conversation is not available for status')
-        return dict(zip(STATUS_FIELDS, self._message(self.bundle.screen, len(STATUS_FIELDS))))
+        result = dict(zip(STATUS_FIELDS, self._message(self.bundle.screen, len(STATUS_FIELDS))))
+        if result['phase'] != 11:
+            self.current_generation_seen = True
+            self.restart_pending_observed = False
+        return result
 
     def dsp_diagnostics(self):
         """Read cached non-atomic RAM fields; never access the DSP or MMIO."""
@@ -294,7 +300,7 @@ class ConversationHost:
                 closed['open'] or closed['mode'] not in (1, 3) or closed['error'] not in (0, 1)):
             return None
         self.closed_status_rejection = closed['error'] == 1
-        self.cleanup_verified = closed['mode'] == 1
+        self.cleanup_verified = closed['mode'] == 1 and not self.restart_pending_observed
         return {'screen_open': False, 'native_cleanup_verified': self.cleanup_verified}
 
     def termination(self):
@@ -311,7 +317,7 @@ class ConversationHost:
         if (not state or state['sid'] != self.sid or state['tag'] != self.bundle.screen.tag or state['error'] not in allowed_error):
             raise RuntimeError('Conversation identity changed; cleanup unconfirmed')
         if not state['open'] and state['mode'] in (1, 3):
-            self.cleanup_verified = state['mode'] == 1
+            self.cleanup_verified = state['mode'] == 1 and not self.restart_pending_observed
             return {'screen_open': False, 'native_cleanup_verified': self.cleanup_verified}
         if state['open'] and state['mode'] == 2:
             try:
@@ -323,9 +329,18 @@ class ConversationHost:
                 closed = self._closed_after_rejection(exc)
                 if closed is None: raise
                 return closed
-            self.cleanup_verified = status['phase'] == 11
+            # CONV_RESTART clears the stop snapshot synchronously but the OSE
+            # worker leaves old DONE asynchronously. DONE + no fresh STOP is
+            # pending startup, never proof that this generation has finished.
+            if status['phase'] == 11 and not self.current_generation_seen:
+                if self.stop_diagnostics()['reason']:
+                    self.current_generation_seen = True
+                    self.restart_pending_observed = False
+                else:
+                    self.restart_pending_observed = True
+            self.cleanup_verified = status['phase'] == 11 and self.current_generation_seen
             return {'screen_open': True, 'native_cleanup_verified': self.cleanup_verified,
-                    'status': status}
+                    'restart_pending': self.restart_pending_observed, 'status': status}
         raise RuntimeError('Unexpected resident state; cleanup unconfirmed')
 
     def stop(self):

@@ -2,7 +2,7 @@
 from collections import deque
 import unittest
 
-from bluetooth_conversation import CallRunner, CleanupHeld
+from bluetooth_conversation import CallRunner, CleanupHeld, PhoneRecoveryRequired
 
 
 def frame(phase=2, *, hf=0, service=3, closed=False, done=False):
@@ -32,7 +32,7 @@ class Voice:
     def __init__(self, log):
         self.log = log; self.events = {'network_ready'}; self.ended = False
         self.polls = 0; self.backend_end_at = None
-    def wait(self, event, timeout):
+    def wait(self, event, timeout, cancelled=lambda: False):
         self.log.append('wait_' + event)
         if event == 'audio_ready': self.events.add(event)
     def poll(self):
@@ -107,8 +107,8 @@ class Tests(unittest.TestCase):
         runner = self.runner([frame(service=1), frame(7), frame(11, done=True)], stop_requested=lambda: True)
         runner.run()
         self.assertNotIn('voice_start', self.log); self.assertNotIn('gateway_start', self.log)
-        self.assertEqual(self.log.count('native_stop'), 1)
-        self.assert_order('native_cleanup_verified', 'voice_release')
+        self.assertNotIn('native_start', self.log); self.assertNotIn('native_stop', self.log)
+        self.assertIn('voice_reap', self.log)
 
     def test_fast_native_stop_keeps_first_reason_even_when_STOP_DSP_was_missed(self):
         for phases in ((3, 9, 11), (3, 11)):
@@ -221,7 +221,7 @@ class Tests(unittest.TestCase):
     def test_cancel_during_rearm_posts_stop_once_and_waits(self):
         runner = self.runner([frame(13, service=0), frame(14, service=0),
                               frame(7, service=0), frame(11, done=True)],
-                             stop_requested=lambda: True)
+                             stop_requested=lambda: self.host.start_attempted)
         self.assertTrue(runner.run()['native_cleanup_verified'])
         self.assertEqual(self.log.count('native_stop'), 1)
         self.assertNotIn('gateway_start', self.log)
@@ -243,6 +243,59 @@ class Tests(unittest.TestCase):
         self.assertEqual(report['status'], 'cancelled_before_audio')
         self.assertEqual(self.log.count('native_stop'), 1)
         self.assertNotIn('voice_start', self.log)
+
+
+    def test_explicit_disconnect_bounds_unconfirmed_cleanup_without_native_retry(self):
+        runner=self.runner([frame(), frame(hf=5), frame(6,hf=5), frame(12)])
+        with self.assertRaises(CleanupHeld): runner.run()
+        runner.stop_requested=lambda:True
+        with self.assertRaises(PhoneRecoveryRequired): runner.await_cleanup()
+        self.assertGreaterEqual(self.clock.now,10)
+        self.assertLess(self.clock.now,12)
+        self.assertFalse(runner.report['native_cleanup_verified'])
+        self.assertTrue(runner.report['needs_phone_restart'])
+        self.assertEqual(self.log.count('voice_reap'),1)
+        self.assertEqual(self.log.count('native_start'),1)
+        self.assertNotIn('gateway_close',self.log)
+        self.assertNotIn('screen_release',self.log)
+
+    def test_late_cleanup_wins_over_user_disconnect_within_grace_period(self):
+        runner=self.runner([frame(),frame(hf=5),frame(6,hf=5),frame(12),frame(11,done=True)])
+        with self.assertRaises(CleanupHeld): runner.run()
+        runner.stop_requested=lambda:True
+        result=runner.await_cleanup()
+        self.assertTrue(result['native_cleanup_verified'])
+        self.assertFalse(result['needs_phone_restart'])
+        self.assertEqual(self.log.count('voice_reap'),1)
+
+    def test_ended_audio_child_reports_restart_instead_of_traceback_and_wait(self):
+        runner=self.runner([frame(),frame(hf=5),frame(6,hf=5),frame(12)])
+        with self.assertRaises(CleanupHeld): runner.run()
+        self.voice.ended=True
+        with self.assertRaises(PhoneRecoveryRequired):runner.await_cleanup()
+        self.assertTrue(runner.report['audio_child_already_ended'])
+        self.assertEqual(runner.report['status'],'phone_restart_required')
+
+    def test_old_DONE_during_restart_is_startup_not_cleanup(self):
+        stale=frame(11,service=0);stale['restart_pending']=True
+        runner=self.runner([stale,frame(13,service=0),frame(14,service=0),
+                            frame(),frame(hf=5),frame(6,hf=5),frame(11,done=True)])
+        result=runner.run()
+        self.assertTrue(result['voice_call_reached'])
+        self.assertNotIn('native_stop',self.log)
+        self.assert_order('voice_start','voice_stop')
+        self.assert_order('native_cleanup_verified','voice_release')
+
+    def test_cancel_during_network_wait_never_starts_handset(self):
+        runner=self.runner([])
+        def cancel_wait(*args,**kwargs):
+            self.assertIn('cancelled',kwargs)
+            raise InterruptedError('cancelled')
+        self.voice.wait=cancel_wait
+        result=runner.run()
+        self.assertEqual(result['status'],'cancelled_before_audio')
+        self.assertNotIn('native_start',self.log)
+        self.assertIn('voice_reap',self.log)
 
 
 if __name__ == '__main__': unittest.main()

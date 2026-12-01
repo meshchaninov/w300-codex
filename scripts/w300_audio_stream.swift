@@ -43,6 +43,12 @@ func scalarVolume(_ id:AudioObjectID,_ scope:AudioObjectPropertyScope)->Float32?
           size==4,value.isFinite,value>=0,value<=1 else{return nil}
     return value
 }
+func setVolumeIfNeeded(_ before:Float32, _ desired:Float32,
+                       write:(inout Float32)->OSStatus)->(status:OSStatus,written:Bool) {
+    if abs(before-desired)<0.001 { return (noErr,false) }
+    var value=desired
+    return (write(&value),true)
+}
 func readExactly(_ count:Int)->Data? {
     var data=Data();data.reserveCapacity(count)
     while data.count<count {
@@ -70,6 +76,13 @@ guard (1...600).contains(seconds),(0.1...128).contains(inputGain),(0...1).contai
     emit(["event":"invalid_options"]);exit(2)
 }
 if CommandLine.arguments.contains("--self-test") {
+    var volumeWrites=0
+    let skipped=setVolumeIfNeeded(0.85,0.85) { _ in volumeWrites+=1;return noErr }
+    precondition(!skipped.written && skipped.status==noErr && volumeWrites==0)
+    let changed=setVolumeIfNeeded(0.3,0.85) { value in
+        precondition(abs(value-0.85)<0.001);volumeWrites+=1;return OSStatus(-1)
+    }
+    precondition(changed.written && changed.status == -1 && volumeWrites==1)
     guard let ring=w300_ring_create(1024),let control=w300_control_create() else{exit(2)}
     let values:[Float]=[1,2,3,4]
     var out=[Float](repeating:99,count:8)
@@ -164,10 +177,8 @@ DispatchQueue.global(qos:.userInteractive).async { [shared] in
         }
     }
 }
-let inputStart=AudioDeviceStart(input,inputIO)
-let outputStart=inputStart==noErr ? AudioDeviceStart(output,outputIO) : OSStatus(-1)
-var startDiagnostic:[String:Any] = ["event":"stream_started","input":inputStart,"output":outputStart,"rate":8000,"format":"float32-le-mono","frame_samples":160,"input_gain":inputGain,"output_gain":outputGain,"max_buffer_ms":128]
-if inputStart==noErr && outputStart==noErr && deviceOutputVolume>=0 {
+var startDiagnostic:[String:Any] = ["event":"stream_started","rate":8000,"format":"float32-le-mono","frame_samples":160,"input_gain":inputGain,"output_gain":outputGain,"max_buffer_ms":128]
+if deviceOutputVolume>=0 {
     var property=address(kAudioDevicePropertyVolumeScalar,kAudioDevicePropertyScopeOutput)
     var settable:DarwinBoolean=false
     startDiagnostic["requested_device_output_volume"]=deviceOutputVolume
@@ -175,8 +186,14 @@ if inputStart==noErr && outputStart==noErr && deviceOutputVolume>=0 {
     if let before=scalarVolume(output,kAudioDevicePropertyScopeOutput),
        AudioObjectIsPropertySettable(output,&property,&settable)==noErr,settable.boolValue {
         startDiagnostic["device_output_volume_before"]=before
-        var desired=Float32(deviceOutputVolume)
-        let result=AudioObjectSetPropertyData(output,&property,0,nil,4,&desired)
+        let desired=Float32(deviceOutputVolume)
+        // Rewriting the same scalar can still generate a remote volume event.
+        let update=setVolumeIfNeeded(before,desired) { value in
+            AudioObjectSetPropertyData(output,&property,0,nil,4,&value)
+        }
+        let result=update.status
+        startDiagnostic["device_output_volume_write_skipped"]=(!update.written)
+        startDiagnostic["device_output_volume_set_before_stream"]=true
         startDiagnostic["device_output_volume_status"]=result
         for _ in 0..<10 {
             if let actual=scalarVolume(output,kAudioDevicePropertyScopeOutput),abs(actual-desired)<0.001{
@@ -186,6 +203,9 @@ if inputStart==noErr && outputStart==noErr && deviceOutputVolume>=0 {
         }
     }
 }
+let inputStart=AudioDeviceStart(input,inputIO)
+let outputStart=inputStart==noErr ? AudioDeviceStart(output,outputIO) : OSStatus(-1)
+startDiagnostic["input"]=inputStart; startDiagnostic["output"]=outputStart
 if let value=scalarVolume(output,kAudioDevicePropertyScopeOutput){startDiagnostic["device_output_volume"]=value}
 if let value=scalarVolume(input,kAudioDevicePropertyScopeInput){startDiagnostic["device_input_volume"]=value}
 emit(startDiagnostic)

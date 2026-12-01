@@ -34,9 +34,10 @@ class LocalAudioLease:
     def finished(self):
         self.poll()
         return self.process is not None and self.process.poll() is not None
-    def wait(self,event,timeout):
+    def wait(self,event,timeout,cancelled=lambda:False):
         end=time.monotonic()+timeout
         while time.monotonic()<end:
+            if cancelled():raise InterruptedError("Local preparation cancelled")
             if event in self.poll():return
             if self.finished():raise RuntimeError('Local audio ended before '+event)
             time.sleep(.05)

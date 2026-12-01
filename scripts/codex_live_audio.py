@@ -27,6 +27,21 @@ def emit(event, **fields):
     print(json.dumps(dict(event=event, **fields), ensure_ascii=False), flush=True)
 
 
+async def wait_audio_start(reader, agent=None, app=None):
+    # Settings may arrive while the network/phone is still preparing. They are
+    # not an audio START and must not abort a valid subsequent call.
+    while True:
+        command = (await reader.readline()).strip()
+        if command in (b'', b'stop', b'release'): return False
+        if command == b'start': return True
+        if command.startswith(b'{') and agent is not None:
+            message = json.loads(command)
+            if message.get('command') == 'set_auto_approve_tools':
+                await agent.set_auto_approve(app, message.get('enabled'))
+                continue
+        raise ValueError('Expected start command before opening microphone')
+
+
 async def watch_control(reader, stopped, released, agent=None, app=None):
     try:
         while line := await reader.readline():
@@ -265,12 +280,9 @@ async def run(args):
             reader = asyncio.StreamReader(limit=65536)
             stdin_transport, _ = await asyncio.get_running_loop().connect_read_pipe(
                 lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
-            first_command = (await asyncio.wait_for(reader.readline(), 90)).strip()
-            if first_command in (b'', b'stop', b'release'):
+            if not await asyncio.wait_for(wait_audio_start(reader, agent, app), 90):
                 report['status'] = 'cancelled_before_audio'
                 return
-            if first_command != b'start':
-                raise RuntimeError('Expected start command before opening microphone')
             tasks.append(asyncio.create_task(watch_control(reader, stopped, released, agent, app)))
         if stopped.is_set(): raise RuntimeError('Realtime connection ended before audio start')
         duration = ['--until-stopped'] if args.until_stopped else ['--seconds', str(args.seconds)]
