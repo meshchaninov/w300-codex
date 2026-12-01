@@ -190,6 +190,13 @@ func serve(_ root:String)throws {
     let raw=try Data(contentsOf:URL(fileURLWithPath:root+"/build/bluetooth/target.json"))
     guard let target=try JSONSerialization.jsonObject(with:raw) as? [String:Any],let address=target["address"] as? String,
           let device=IOBluetoothDevice(addressString:address),device.isPaired() else{throw Failure.rejected("Selected paired phone unavailable")}
+    // W300 also advertises Mouse & Keyboard (HID). Prevent macOS from
+    // auto-connecting that unrelated profile and making the phone ask to
+    // enable remote control. This is scoped to the selected paired phone;
+    // keep DUN control and HFP/SCO audio unchanged. Reapply before every ACL.
+    guard W300IgnoreRemoteControl(device) else {
+        throw Failure.rejected("Cannot submit HID ignore policy for selected phone")
+    }
     // openRFCOMMChannelAsync alone failed on a fresh ACL after the first
     // call. Match the explicit authenticated baseband setup that succeeds in
     // the existing diagnostic app. Never close the whole device here: an

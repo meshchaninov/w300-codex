@@ -72,3 +72,20 @@ open a known URL, while retaining browser tools for page interaction and content
 verification. This avoids unnecessary browser exploration but does not fix
 upstream handoff latency. The client does not issue a speculative duplicate
 `turn/start`: an automatic handoff could otherwise execute the same action twice.
+
+
+## Phone asks to enable remote control
+
+W300i also advertises a separate HID “Mouse & Keyboard” service. Codex uses
+DUN/RFCOMM for control and HFP/SCO for speech; it does not need phone-as-keyboard
+remote control. Before opening the selected paired phone's connection, W300
+Control now calls Apple's public `IOBluetoothIgnoreHIDDevice` for that device
+only. Other keyboards and mice are unaffected. The hint is reapplied on each
+client launch and is intentionally not undone at disconnect.
+
+Apple defines this as a hint and returns no acknowledgement. A successful build
+or control connection is not proof that the handset prompt disappeared; verify
+on the next connection. This targets this Mac, not connections from other hosts.
+The legacy C device-reference bridge is isolated in `w300_hid_policy.m`, because
+Swift disallows the deprecated `getDeviceRef` method. The Bluetooth helper may
+need its usual macOS Bluetooth permission again after an ad-hoc signed rebuild.

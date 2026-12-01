@@ -10,7 +10,8 @@ def build():
    NSBluetoothAlwaysUsageDescription='Connect to your paired W300i and control its Codex RAM application over Bluetooth.')
  (contents/'Info.plist').write_bytes(plistlib.dumps(info))
  (OUT/'main.swift').write_text((ROOT/'scripts/w300_bluetooth_control.swift').read_text())
- subprocess.run(['swiftc','-O','-module-cache-path',str(OUT/'module-cache'),str(OUT/'main.swift'),str(ROOT/'scripts/w300_sdp_wire.swift'),str(ROOT/'scripts/w300_hfp_gateway.swift'),
+ subprocess.run(['clang','-O2','-fobjc-arc','-c',str(ROOT/'scripts/w300_hid_policy.m'),'-o',str(OUT/'hid-policy.o')],check=True)
+ subprocess.run(['swiftc','-O','-module-cache-path',str(OUT/'module-cache'),'-import-objc-header',str(ROOT/'scripts/w300_hid_policy.h'),str(OUT/'hid-policy.o'),str(OUT/'main.swift'),str(ROOT/'scripts/w300_sdp_wire.swift'),str(ROOT/'scripts/w300_hfp_gateway.swift'),
    '-framework','IOBluetooth','-framework','CoreBluetooth','-framework','AppKit','-o',str(binary)],check=True)
  subprocess.run(['codesign','--force','--sign','-',str(app)],check=True)
  subprocess.run([str(binary),'--self-test'],check=True)
