@@ -52,6 +52,15 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item['params']['text'], 'hello')
         self.assertTrue(self.client.events.empty())
 
+    async def test_receipt_observed_before_ui_queue_is_consumed(self):
+        received=[]
+        self.client.observer=received.append
+        self.process.reply(dict(method='turn/started', params={'turn':{'id':'t1'}}))
+        await asyncio.sleep(.01)
+        self.assertEqual(len(received),1)
+        self.assertEqual(self.client.events.qsize(),1)
+        self.assertEqual((await self.client.events.get())['params']['turn']['id'],'t1')
+
 class ArgumentTests(unittest.TestCase):
     def test_network_observation_never_implies_audio_mode(self):
         with redirect_stderr(StringIO()),self.assertRaises(SystemExit):

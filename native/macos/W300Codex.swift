@@ -317,6 +317,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         state.receive(row)
         switch row["event"] as? String ?? "" {
         case "agent_transcript": log((row["role"] as? String == "user" ? "Вы: " : "Codex: ") + (row["text"] as? String ?? ""))
+        case "agent_delegation": log("Голосовой сервис начал передачу задачи агенту…")
+        case "agent_turn_started": log("Агент принял задачу и начал работу.")
         case "agent_activity":
             let failed = (row["exit_code"] as? Int ?? 0) != 0 || row["status"] as? String == "failed"
             log((row["phase"] as? String == "started" ? "▶ " : failed ? "✕ " : "✓ ") + (row["text"] as? String ?? "Действие агента"))

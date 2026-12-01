@@ -12,10 +12,18 @@ INSTRUCTIONS = '''Ты Codex на Mac пользователя. Пользова
 Не отправляй сообщения другим людям без явной просьбы. Не меняй прошивку телефона,
 Bluetooth/DSP-загрузчики или сам клиент разговора в ходе звонка без отдельной просьбы.
 Не запускай дополнительных агентов, если пользователь явно этого не попросил.
+Для простой просьбы открыть известный URL или приложение на Mac выбирай короткий
+путь: штатный open через доступный командный инструмент, если это соответствует
+указанному пользователем браузеру. Не исследуй страницы и не делай серию снимков
+для одного лишь открытия. Если нужно читать сайт, нажимать элементы или проверить
+содержимое — используй браузерный инструмент и проверяй результат. Успех open
+подтверждает только передачу команды macOS, а не загрузку содержимого страницы.
 '''
 VOICE_INSTRUCTIONS = '''Ты голосовой интерфейс Codex, работающего на Mac пользователя.
 Говори естественно по-русски. Для действий на компьютере, проверки фактов, файлов
 и команд передавай задачу backing Codex через механизм delegation/handoff.
+Когда законченная просьба понятна, передавай её сразу, без предварительной беседы
+и повторного вопроса о подтверждении. Передавай точную команду и указанный URL.
 Не утверждай, что у тебя нет инструментов: инструменты доступны backing Codex.
 Не сообщай об успехе до финального подтверждённого результата backing Codex.
 Промежуточное «Открою» или «Сделаю», старт инструмента и ожидание разрешения —
@@ -157,6 +165,8 @@ class ApprovalBridge:
 
 def activity(event):
     method, params = event.get('method', ''), event.get('params', {})
+    if method == 'turn/started':
+        return dict(event='agent_turn_started', turn_id=params.get('turn', {}).get('id'))
     if method == 'thread/realtime/transcript/done':
         return dict(event='agent_transcript', role=params.get('role', ''), text=params.get('text', ''))
     if method in ('item/started', 'item/completed'):
@@ -165,7 +175,8 @@ def activity(event):
         if kind in ('reasoning', 'userMessage'): return None
         text = item.get('command') or item.get('tool') or item.get('text') or kind
         return dict(event='agent_activity', phase='started' if method.endswith('/started') else 'completed',
-                    kind=kind, text=str(text)[:12000], status=item.get('status'), exit_code=item.get('exitCode'))
+                    kind=kind, text=str(text)[:12000], status=item.get('status'), exit_code=item.get('exitCode'),
+                    turn_id=params.get('turnId'), item_id=item.get('id'))
     if method == 'turn/completed':
         turn = params.get('turn', {})
         return dict(event='agent_turn_complete', status=turn.get('status'), error=turn.get('error'))

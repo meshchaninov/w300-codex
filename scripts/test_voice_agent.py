@@ -128,6 +128,12 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(activity({'method':'item/started','params':{'item':{'type':'reasoning','text':'hidden'}}}))
         self.assertEqual(activity({'method':'item/started','params':{'item':{'type':'commandExecution','command':'pwd'}}})['text'],'pwd')
 
+    def test_turn_and_tool_can_be_correlated_without_reasoning_text(self):
+        self.assertEqual(activity({'method':'turn/started','params':{'turn':{'id':'t1'}}}),
+                         {'event':'agent_turn_started','turn_id':'t1'})
+        event=activity({'method':'item/started','params':{'turnId':'t1','item':{'id':'i1','type':'commandExecution','command':'pwd'}}})
+        self.assertEqual((event['turn_id'],event['item_id']),('t1','i1'))
+
     def test_model_comes_from_account_catalog_not_stale_global_default(self):
         self.assertEqual(choose_model({'data':[{'model':'available','isDefault':True,'defaultReasoningEffort':'medium'}]}), ('available','medium'))
         with self.assertRaises(RuntimeError): choose_model({'data':[]})

@@ -78,12 +78,13 @@ async def wait_audio_release(pipe, released):
 
 
 class AppServer:
-    def __init__(self, process, request_handler=None):
+    def __init__(self, process, request_handler=None, observer=None):
         self.process = process
         self.pending = {}
         self.sequence = 0
         self.events = asyncio.Queue(maxsize=256)
         self.request_handler = request_handler
+        self.observer = observer
         self.task = asyncio.create_task(self.read())
 
     async def send(self, obj):
@@ -109,6 +110,8 @@ class AppServer:
         try:
             while line := await self.process.stdout.readline():
                 obj = json.loads(line)
+                if self.observer and 'method' in obj:
+                    self.observer(obj)
                 if 'id' in obj and 'method' not in obj:
                     future = self.pending.get(obj['id'])
                     if future and not future.done(): future.set_result(obj)
@@ -168,9 +171,26 @@ async def run(args):
     report['agent_cwd'] = str(args.agent_cwd) if args.agent_mode else None
     report['tool_events'] = []
 
-    def trace(event):
+    def trace(event, **metadata):
+        row = dict(seconds=round(time.monotonic() - started, 3), event=event, **metadata)
         if len(events) < 2000:
-            events.append(dict(seconds=round(time.monotonic() - started, 3), event=event))
+            events.append(row)
+        return row
+
+    def server_received(event):
+        method = event.get('method', '')
+        if method in ('turn/started', 'turn/completed', 'item/started', 'item/completed',
+                      'thread/realtime/itemAdded') or method.endswith('/requestApproval'):
+            params = event.get('params', {})
+            item, turn = params.get('item'), params.get('turn')
+            item = item if isinstance(item, dict) else {}
+            turn = turn if isinstance(turn, dict) else {}
+            # Metadata only: no SDP, raw audio, tool arguments or reasoning text.
+            trace('received:' + method, turn_id=params.get('turnId') or turn.get('id'),
+                  item_id=item.get('id'), kind=item.get('type'))
+        event['_received_monotonic'] = time.monotonic()
+
+    app.observer = server_received
 
     @pc.on('connectionstatechange')
     async def state_changed():
@@ -183,7 +203,9 @@ async def run(args):
         try: obj = json.loads(data)
         except (TypeError, ValueError): return
         if not isinstance(obj, dict): return
-        kind = obj.get('type', 'unknown'); trace('dc:' + str(kind))
+        kind = obj.get('type', 'unknown'); timing = trace('dc:' + str(kind))
+        if agent and kind == 'delegation.created':
+            emit('agent_delegation', seconds=timing['seconds'])
         # Only explicit audio-clear events, never guess from turn.created.
         # Current Codex v3 may use other event names: barge-in remains unverified.
         if pipe and kind in ('input_audio_buffer.speech_started', 'output_audio_buffer.cleared'):
@@ -213,11 +235,14 @@ async def run(args):
 
     async def watch_events():
         while True:
-            event = await app.events.get(); method = event['method']; trace(method)
+            event = await app.events.get(); method = event['method']
+            timing = trace(method, queue_ms=round(1000 * max(0, time.monotonic() -
+                          event.get('_received_monotonic', time.monotonic())), 2))
             visible = activity(event) if agent else None
             if visible:
+                visible['seconds'] = timing['seconds']
                 emit(**visible)
-                if visible['event'] in ('agent_activity', 'agent_turn_complete', 'agent_error') and len(report['tool_events']) < 500:
+                if visible['event'] in ('agent_activity', 'agent_turn_started', 'agent_turn_complete', 'agent_error') and len(report['tool_events']) < 500:
                     report['tool_events'].append(visible)
             if method == 'thread/realtime/transcript/done': transcripts.append(event['params'])
             if method in ('thread/realtime/error', 'thread/realtime/closed', 'client/closed'):
@@ -235,6 +260,7 @@ async def run(args):
             settings['model'] = model
             if effort: settings['config'] = dict(model_reasoning_effort=effort)
             report['agent_model'] = model
+            report['agent_reasoning_effort'] = effort
         result = await app.call('thread/start', settings)
         thread = result['thread']['id']
         await pc.setLocalDescription(await pc.createOffer())

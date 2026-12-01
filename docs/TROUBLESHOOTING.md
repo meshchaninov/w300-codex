@@ -45,3 +45,30 @@ OSE-процесс обработал `CONV_RESTART`. Он начинал осв
 телефона уже переходил к подготовке нового. Теперь `DONE` с обнулённым снимком
 STOP считается ожидающим перезапуском, пока не наблюдалась новая фаза или новая
 причина остановки. Это исправление на Mac не требует изменения прошивки.
+
+
+## Voice acknowledges quickly but actions start late
+
+The spoken acknowledgement is not proof that the backing agent has started.
+The Mac activity log now distinguishes “voice service started handing off the
+request”, “agent started”, and individual tool starts/completions.
+
+A synthetic-speech probe on 2026-12-02 reproduced the delay without a phone or
+microphone: 19.275 seconds from `delegation.created` to receipt of
+`handoff_request`, then 0.001 seconds to `turn/started`, and about 6 seconds to
+the first command. Local event queue delay stayed below 0.3 ms. A separate
+read-only direct request started its turn in 0.019 seconds and executed its
+command after 6.874 seconds. These are individual measurements, not an SLA or
+a controlled benchmark of model reasoning. They localize the large observed
+pause to the voice handoff path; they do not establish its internal cause.
+
+Session reports now retain receive timestamps, queue delay, turn/item IDs and
+agent reasoning effort. They do not record private reasoning text. Compare
+correlated events, not an arbitrary delegation with the next turn when several
+requests overlap. Reports are local and written on session completion.
+
+The agent instructions favor one macOS `open` command for a simple request to
+open a known URL, while retaining browser tools for page interaction and content
+verification. This avoids unnecessary browser exploration but does not fix
+upstream handoff latency. The client does not issue a speculative duplicate
+`turn/start`: an automatic handoff could otherwise execute the same action twice.
