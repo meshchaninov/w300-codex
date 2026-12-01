@@ -37,3 +37,9 @@ notarized binary distribution.
 Screenshots use the actual AppKit app in labelled offline preview with synthetic
 text. No phone photograph or fabricated successful hardware result is presented.
 MIT for original source; see NOTICE for exclusions and third-party components.
+
+## Development story
+
+[Detailed engineering article (Russian)](RESEARCH.md): firmware/menu patching,
+recorder lifecycle, RAM loading, native Bluetooth events, PCM/DSP routing,
+realtime voice, agent tools and the remaining permanent-client validation.
