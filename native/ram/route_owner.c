@@ -76,6 +76,23 @@ static int intact_values(RouteOwner*o,u32 restored_pcm){
  return 1;
 }
 static int intact(RouteOwner*o){return intact_values(o,0);}
+#ifdef CODEX_ROUTE_PCM_LINE
+static int replaced_by_stock_playback(RouteOwner*o){
+ /* Observed Back transition: farfield_rec -> farfield_play replaces the
+  * entire overlay, not merely PCM. Do not restore recording gains over it.
+  * Accept only the complete observed profile and unchanged native owner.
+  * The controller calls CANCEL only after DSP restoration; no AUC write is
+  * pending here, and closing our own audio handle remains its responsibility. */
+ static const u16 saved[]={0,4,0,0,0},play[]={0,0,0,0,1};
+ u32 v[4];identity(v);
+ if(o->backup_kind!=2 || current_kind()!=3 || guard() ||
+    *(volatile u8*)0x4c0495c2!=1)return 0;
+ for(u32 i=0;i<4;i++)if(v[i]!=o->identity[i])return 0;
+ for(u32 i=0;i<5;i++)
+  if(o->backup[i]!=saved[i] || o->expected[i]!=targets[i] || value(i)!=play[i])return 0;
+ return 1;
+}
+#endif
 static void publish(RouteOwner *o){
  u32 v[ROUTE_WORDS];for(u32 i=0;i<ROUTE_WORDS;i++)v[i]=0;
  v[0]=o->phase;v[1]=o->tag;v[2]=o->error;v[3]=o->native_status;
@@ -126,6 +143,9 @@ static void restore_if_ready(RouteOwner*o){
   * Never reapply our PCM drive or write over an unrelated route change. */
  if(o->touched==5){
   if(*(volatile u8*)0x4c0495c2>1){o->phase=WAIT_IDLE;return;}
+  if(replaced_by_stock_playback(o)){
+   o->touched=0;finish(o);return;
+  }
   if(value(4)!=o->expected[4] && intact_values(o,1)){
    o->expected[4]=o->backup[4];o->touched=4;o->phase=WAIT_IDLE;
   }
