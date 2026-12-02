@@ -95,3 +95,7 @@ Swift disallows the deprecated `getDeviceRef` method. These APIs return no
 acknowledgement; an actual connection and handset check are still required.
 The helper may need its usual macOS Bluetooth permission again after an ad-hoc
 signed rebuild.
+
+The separate [phone-side HID rejection patch](HID.md) bypasses the prompt using
+the stock rejection path. Installation readback, normal boot and absence of the
+prompt are confirmed on the research handset; see its precise verification scope.
