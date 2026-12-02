@@ -77,15 +77,21 @@ upstream handoff latency. The client does not issue a speculative duplicate
 ## Phone asks to enable remote control
 
 W300i also advertises a separate HID “Mouse & Keyboard” service. Codex uses
-DUN/RFCOMM for control and HFP/SCO for speech; it does not need phone-as-keyboard
-remote control. Before opening the selected paired phone's connection, W300
-Control now calls Apple's public `IOBluetoothIgnoreHIDDevice` for that device
-only. Other keyboards and mice are unaffected. The hint is reapplied on each
-client launch and is intentionally not undone at disconnect.
+DUN/RFCOMM for control and HFP/SCO for speech; it does not require phone-as-keyboard
+remote control. You can decline the handset's remote-control request.
 
-Apple defines this as a hint and returns no acknowledgement. A successful build
-or control connection is not proof that the handset prompt disappeared; verify
-on the next connection. This targets this Mac, not connections from other hosts.
+An experimental client called `IOBluetoothIgnoreHIDDevice` before connecting.
+Connection failures were subsequently reported, so this suppression has been
+withdrawn. The current helper calls `IOBluetoothRemoveIgnoredHIDDevice` for the
+selected paired phone before connecting, to undo a hint left by that build.
+Other keyboards and mice are unaffected. A live Bluetooth check after the
+rollback identified resident protocol v4 and closed normally, without starting
+audio or writing to the phone. This does not prove the underlying failure
+mechanism; suppression of the handset prompt remains unresolved. Firmware and
+pairing are not changed.
+
 The legacy C device-reference bridge is isolated in `w300_hid_policy.m`, because
-Swift disallows the deprecated `getDeviceRef` method. The Bluetooth helper may
-need its usual macOS Bluetooth permission again after an ad-hoc signed rebuild.
+Swift disallows the deprecated `getDeviceRef` method. These APIs return no
+acknowledgement; an actual connection and handset check are still required.
+The helper may need its usual macOS Bluetooth permission again after an ad-hoc
+signed rebuild.
