@@ -25,9 +25,9 @@ def build(preview=None):
     subprocess.run(['iconutil', '-c', 'icns', str(iconset), '-o', str(resources/'AppIcon.icns')], check=True)
     info = dict(CFBundleName='W300 Codex', CFBundleDisplayName='W300 Codex',
                 CFBundleIdentifier='io.github.meshchaninov.w300-codex' + ('.preview.' + preview if preview else ''), CFBundleExecutable='W300Codex',
-                CFBundleVersion='2', CFBundleShortVersionString='1.1', CFBundlePackageType='APPL',
+                CFBundleVersion='3', CFBundleShortVersionString='1.1.1', CFBundlePackageType='APPL',
                 CFBundleIconFile='AppIcon',
-                LSUIElement=True, NSHighResolutionCapable=True, LSMinimumSystemVersion='13.0',
+                LSUIElement=False, NSHighResolutionCapable=True, LSMinimumSystemVersion='13.0',
                 W300Workspace=str(ROOT),
                 NSMicrophoneUsageDescription='Use the W300i microphone for your Codex voice calls.',
                 NSBluetoothAlwaysUsageDescription='Connect to your paired Sony Ericsson W300i.',
