@@ -42,13 +42,32 @@ class Tests(unittest.TestCase):
         from unittest.mock import Mock
         with patch('bluetooth_conversation.VoiceProcess') as factory, patch('bluetooth_conversation.emit'):
             voice=control.create_voice('output','workspace')
-            factory.assert_called_once_with('output',agent_cwd='workspace',auto_approve_tools=True)
+            factory.assert_called_once_with('output',agent_cwd='workspace',auto_approve_tools=True,agent_prompt='')
             voice.process.poll.return_value=None
             control.set_auto_approve(False)
             voice.agent_response.assert_called_once_with({'command':'set_auto_approve_tools','enabled':False})
             control.voice=None
             control.create_voice('next','workspace')
             self.assertFalse(factory.call_args.kwargs['auto_approve_tools'])
+
+    def test_prompt_changes_only_next_call_and_can_be_reset(self):
+        control,_,_=self.run_commands('{"command":"set_agent_prompt","prompt":"Отвечай кратко"}\n')
+        with patch('bluetooth_conversation.VoiceProcess') as factory,patch('bluetooth_conversation.emit'):
+            voice=control.create_voice('first','workspace')
+            self.assertEqual(factory.call_args.kwargs['agent_prompt'],'Отвечай кратко')
+            control.set_agent_prompt('Называй меня капитаном')
+            voice.agent_response.assert_not_called()
+            control.create_voice('second','workspace')
+            self.assertEqual(factory.call_args.kwargs['agent_prompt'],'Называй меня капитаном')
+            control.set_agent_prompt('')
+            control.create_voice('third','workspace')
+            self.assertEqual(factory.call_args.kwargs['agent_prompt'],'')
+
+    def test_invalid_prompt_does_not_replace_saved_value(self):
+        control,_,events=self.run_commands('{"command":"set_agent_prompt","prompt":"valid"}\n'
+                                          '{"command":"set_agent_prompt","prompt":42}\n')
+        self.assertEqual(control.agent_prompt,'valid')
+        self.assertEqual(events[-1][0],('desktop_command_error',))
 
 
 if __name__ == '__main__': unittest.main()

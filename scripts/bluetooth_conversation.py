@@ -24,6 +24,7 @@ from bluetooth_ram_transport import BluetoothRamSerial, AtCommandRejected
 from conversation_ram_host import Bundle, ConversationHost, ScreenStateChanged
 from ram_loader_host import ROOT, RamPhone
 from system_hfp_gateway import SystemHfpGateway
+from voice_agent import validate_agent_prompt
 
 
 def emit(event, **fields):
@@ -91,7 +92,7 @@ def reconnect_idle(control, previous, stopping, *, serial_factory=BluetoothRamSe
 
 
 class VoiceProcess:
-    def __init__(self, output, *, agent_cwd=None, auto_approve_tools=False):
+    def __init__(self, output, *, agent_cwd=None, auto_approve_tools=False, agent_prompt=''):
         self.events = queue.Queue(maxsize=128)
         self.history = deque(maxlen=256)
         self.seen = set()
@@ -100,11 +101,13 @@ class VoiceProcess:
         self.write_lock = threading.Lock()
         extra = ['--agent-mode', '--agent-cwd', str(agent_cwd)] if agent_cwd else []
         if agent_cwd and auto_approve_tools: extra.append('--auto-approve-tools')
+        environment = os.environ.copy()
+        environment['W300_AGENT_PROMPT'] = validate_agent_prompt(agent_prompt)
         self.process = subprocess.Popen([
             sys.executable, str(ROOT / 'scripts/codex_live_audio.py'),
             '--control-stdin', '--until-stopped', '--hold-audio-until-release',
             '--output', str(output), *extra], cwd=ROOT, stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1, start_new_session=True)
+            stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1, start_new_session=True, env=environment)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 
@@ -191,10 +194,11 @@ class PhoneRecoveryRequired(RuntimeError):
 
 class DesktopControl:
     """JSON stdin control; never owns or force-kills the native audio lease."""
-    def __init__(self, stopping, auto_approve_tools=False):
+    def __init__(self, stopping, auto_approve_tools=False, agent_prompt=''):
         self.stopping = stopping
         self.settings_lock = threading.Lock()
         self.auto_approve_tools = auto_approve_tools
+        self.agent_prompt = validate_agent_prompt(agent_prompt)
         self.end_call = threading.Event()
         self.voice = None
         self.thread = threading.Thread(target=self.read, daemon=True)
@@ -204,8 +208,14 @@ class DesktopControl:
         # Serialize startup with preference changes so the next call cannot miss a toggle.
         with self.settings_lock:
             self.voice = VoiceProcess(output, agent_cwd=agent_cwd,
-                                      auto_approve_tools=self.auto_approve_tools)
+                                      auto_approve_tools=self.auto_approve_tools, agent_prompt=self.agent_prompt)
             return self.voice
+
+    def set_agent_prompt(self, prompt):
+        value = validate_agent_prompt(prompt)
+        with self.settings_lock:
+            self.agent_prompt = value
+        emit('agent_prompt_updated', applies_to='next_call', custom=bool(value.strip()))
 
     def set_auto_approve(self, enabled):
         if type(enabled) is not bool: raise ValueError('Expected boolean auto approval setting')
@@ -228,6 +238,8 @@ class DesktopControl:
                         self.end_call.set()
                     elif obj.get('command') == 'set_auto_approve_tools':
                         self.set_auto_approve(obj.get('enabled'))
+                    elif obj.get('command') == 'set_agent_prompt':
+                        self.set_agent_prompt(obj.get('prompt'))
                     elif obj.get('command') == 'agent_response' and self.voice:
                         self.voice.agent_response(obj)
                     else:
@@ -537,7 +549,7 @@ def main():
     stopping = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stopping.set())
     signal.signal(signal.SIGTERM, lambda *_: stopping.set())
-    desktop = DesktopControl(stopping, args.auto_approve_tools) if args.desktop_control else None
+    desktop = DesktopControl(stopping, args.auto_approve_tools, os.environ.get('W300_AGENT_PROMPT','')) if args.desktop_control else None
     try:
         control = BluetoothRamSerial(cancelled=stopping.is_set)
     except InterruptedError:

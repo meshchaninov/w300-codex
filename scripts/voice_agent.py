@@ -48,12 +48,23 @@ def server_command(agent=False):
     return command
 
 
-def thread_settings(cwd):
+def validate_agent_prompt(value):
+    if not isinstance(value, str) or '\0' in value or len(value.encode('utf-8')) > 32768:
+        raise ValueError('Invalid or too long agent instructions')
+    return value
+
+
+def prompt_with_preferences(base, custom=''):
+    custom = validate_agent_prompt(custom).strip()
+    return base if not custom else base + '\n\nИнструкции пользователя из настроек W300 Codex:\n' + custom
+
+
+def thread_settings(cwd, custom_prompt=''):
     directory = Path(cwd).expanduser().resolve(strict=True)
     if not directory.is_dir(): raise ValueError('Рабочая папка не существует')
     return dict(cwd=str(directory), ephemeral=True, sandbox='workspace-write',
                 approvalPolicy='on-request', approvalsReviewer='user',
-                developerInstructions=INSTRUCTIONS)
+                developerInstructions=prompt_with_preferences(INSTRUCTIONS, custom_prompt))
 
 
 def choose_model(catalog):

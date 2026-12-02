@@ -73,6 +73,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let detailLabel = NSTextField(wrappingLabelWithString: "")
     let folderLabel = NSTextField(labelWithString: "")
     var autoApproveTools = UserDefaults.standard.bool(forKey: "autoApproveTools")
+    var agentPrompt = UserDefaults.standard.string(forKey: "agentPrompt") ?? ""
+    var settingsSheet: NSWindow?
+    let promptEditor = NSTextView()
+    let promptError = NSTextField(wrappingLabelWithString: "")
     let autoApproveButton = NSButton(checkboxWithTitle: "Разрешать инструменты автоматически", target: nil, action: nil)
     let modeLabel = NSTextField(wrappingLabelWithString: "")
     let transcript = NSTextView()
@@ -81,7 +85,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let folderButton = NSButton(title: "Выбрать папку…", target: nil, action: nil)
     let requestBox = NSStackView()
     let root: URL
-    let preview = Bundle.main.object(forInfoDictionaryKey: "W300PreviewMode") as? String
     var workdir: URL
 
     override init() {
@@ -95,53 +98,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let mainMenu = NSMenu(); let appMenuItem = NSMenuItem(); let appMenu = NSMenu()
+        let settingsItem = NSMenuItem(title: "Настройки…", action: #selector(showSettings), keyEquivalent: ",")
+        settingsItem.target = self; appMenu.addItem(settingsItem); appMenu.addItem(.separator())
         let quitItem = NSMenuItem(title: "Выйти из W300 Codex", action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self; appMenu.addItem(quitItem); appMenuItem.submenu = appMenu; mainMenu.addItem(appMenuItem); NSApp.mainMenu = mainMenu
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self; item.button?.action = #selector(statusClick)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         buildWindow(); render(); showWindow()
-        if preview != nil { showPreview() }
-    }
-
-    // Offline UI documentation mode: no process, radio, microphone or credentials.
-    func showPreview() {
-        autoApproveTools = false; autoApproveButton.isEnabled = false
-        workdir = URL(fileURLWithPath: "/Projects/MyAssistant")
-        window.title = "W300 Codex — UI preview"
-        state.receive(["event": "control_ready", "loader_version": 4])
-        transcript.string = "OFFLINE UI PREVIEW · Synthetic conversation\n\n"
-        if preview == "call" || preview == "approval" {
-            state.receive(["event": "voice_call_active"])
-            transcript.string += "You: Создай notes.txt со строкой Привет с W300i.\n\nCodex: Создаю файл в рабочей папке.\n\nTool · apply_patch\nnotes.txt created\n\nCodex: Файл создан, содержимое проверено.\n"
-        } else {
-            transcript.string += "Bluetooth: paired phone ready\n\nОткройте Codex в меню телефона.\nДождитесь соединения, затем говорите.\n"
-        }
-        if preview == "approval" {
-            state.receive(["event": "agent_request"])
-            pending = [["request_id": "preview", "method": "item/commandExecution/requestApproval", "params": ["command": "cat /Projects/Shared/notes.txt", "reason": "Прочитать файл за пределами рабочей папки", "availableDecisions": ["accept", "decline"]]]]
-            showNextRequest()
-        }
-        state.detail = "OFFLINE PREVIEW · Интерфейс с демонстрационными данными."
-        render(); connectButton.isEnabled = false; endButton.isEnabled = false; folderButton.isEnabled = false
-        let save = NSButton(title: "Сохранить снимок UI", target: self, action: #selector(savePreview))
-        save.bezelStyle = .rounded
-        window.toolbar = NSToolbar(identifier: "preview")
-        // A regular app menu command keeps the captured content identical to production layout.
-        let entry = NSMenuItem(title: "Сохранить снимок UI", action: #selector(savePreview), keyEquivalent: "s")
-        entry.target = self; NSApp.mainMenu?.items.first?.submenu?.addItem(entry)
-    }
-    @objc func savePreview() {
-        guard let mode = preview, let view = window.contentView,
-              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-        view.cacheDisplay(in: view.bounds, to: rep)
-        guard let data = rep.representation(using: .png, properties: [:]) else { return }
-        let directory = root.appendingPathComponent("docs/images")
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: directory.appendingPathComponent("mac-" + mode + ".png"))
-            window.title = "W300 Codex — UI preview saved"
-        } catch { window.title = "Screenshot error: " + error.localizedDescription }
     }
 
     func buildWindow() {
@@ -154,7 +118,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stack.translatesAutoresizingMaskIntoConstraints = false; background.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 24), stack.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -24), stack.topAnchor.constraint(equalTo: background.topAnchor, constant: 22), stack.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -22)])
         let brand = NSTextField(labelWithString: "Codex  /  W300i")
-        brand.font = .systemFont(ofSize: 25, weight: .semibold); stack.addArrangedSubview(brand)
+        brand.font = .systemFont(ofSize: 25, weight: .semibold)
+        let logo = NSImageView(image: NSImage(named: "AppIcon") ?? NSApp.applicationIconImage)
+        logo.imageScaling = .scaleProportionallyUpOrDown
+        logo.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        logo.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        logo.setAccessibilityLabel("W300 Codex")
+        let brandRow = NSStackView(views: [logo, brand]); brandRow.spacing = 12
+        stack.addArrangedSubview(brandRow)
         let subtitle = NSTextField(labelWithString: "Голосовой агент на вашем Mac · Bluetooth")
         subtitle.textColor = .secondaryLabelColor; stack.addArrangedSubview(subtitle)
         titleLabel.font = .systemFont(ofSize: 18, weight: .semibold); stack.addArrangedSubview(titleLabel)
@@ -186,7 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stack.addArrangedSubview(scroll)
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 130).isActive = true
         let reports = NSButton(title: "Открыть отчёты", target: self, action: #selector(openReports)); reports.bezelStyle = .rounded
-        stack.addArrangedSubview(reports)
+        let settings = NSButton(title: "Настройки…", target: self, action: #selector(showSettings)); settings.bezelStyle = .rounded
+        let footer = NSStackView(views: [settings, reports]); footer.spacing = 10
+        stack.addArrangedSubview(footer)
         for view in [detailLabel, separator, folderRow, modeLabel, requestBox, scroll] as [NSView] {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
@@ -219,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func statusClick() {
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
-            for (title, action) in [("Открыть W300 Codex", #selector(showWindow)), ("Завершить звонок", #selector(endCall)), ("Выйти", #selector(quit))] {
+            for (title, action) in [("Открыть W300 Codex", #selector(showWindow)), ("Настройки…", #selector(showSettings)), ("Завершить звонок", #selector(endCall)), ("Выйти", #selector(quit))] {
                 let entry = NSMenuItem(title: title, action: action, keyEquivalent: ""); entry.target = self; menu.addItem(entry)
             }
             item.menu = menu; item.button?.performClick(nil); item.menu = nil
@@ -239,6 +212,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     @objc func openReports() { NSWorkspace.shared.open(root.appendingPathComponent("build/voice/bluetooth-calls")) }
+    @objc func showSettings() {
+        showWindow()
+        guard settingsSheet == nil else { return }
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 440), styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.title = "Настройки W300 Codex"; sheet.isReleasedWhenClosed = false
+        let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false; sheet.contentView!.addSubview(stack)
+        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: sheet.contentView!.leadingAnchor, constant: 24), stack.trailingAnchor.constraint(equalTo: sheet.contentView!.trailingAnchor, constant: -24), stack.topAnchor.constraint(equalTo: sheet.contentView!.topAnchor, constant: 22), stack.bottomAnchor.constraint(equalTo: sheet.contentView!.bottomAnchor, constant: -22)])
+        let heading = NSTextField(labelWithString: "Инструкции агента")
+        heading.font = .systemFont(ofSize: 20, weight: .semibold); stack.addArrangedSubview(heading)
+        let hint = NSTextField(wrappingLabelWithString: "Как обращаться к вам, каким тоном говорить и как выполнять задачи. Эти инструкции дополняют стандартные правила и действуют для голоса и инструментов со следующего звонка.")
+        hint.textColor = .secondaryLabelColor; stack.addArrangedSubview(hint)
+        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
+        promptEditor.isRichText = false; promptEditor.font = .systemFont(ofSize: 14)
+        promptEditor.isAutomaticQuoteSubstitutionEnabled = false; promptEditor.isAutomaticDashSubstitutionEnabled = false
+        promptEditor.textContainerInset = NSSize(width: 10, height: 10)
+        promptEditor.isVerticallyResizable = true; promptEditor.isHorizontallyResizable = false
+        promptEditor.autoresizingMask = [.width]; promptEditor.textContainer?.widthTracksTextView = true
+        promptEditor.string = agentPrompt; promptEditor.setAccessibilityLabel("Инструкции агента")
+        scroll.documentView = promptEditor; stack.addArrangedSubview(scroll)
+        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 190).isActive = true
+        let emptyHint = NSTextField(wrappingLabelWithString: "Пустое поле — стандартное поведение Codex. Настройка сохраняется на этом Mac.")
+        emptyHint.font = .systemFont(ofSize: 12); emptyHint.textColor = .secondaryLabelColor; stack.addArrangedSubview(emptyHint)
+        promptError.stringValue = ""; promptError.textColor = .systemRed; stack.addArrangedSubview(promptError)
+        let reset = NSButton(title: "Сбросить", target: self, action: #selector(resetPrompt))
+        let cancel = NSButton(title: "Отмена", target: self, action: #selector(cancelSettings)); cancel.keyEquivalent = "\u{1b}"
+        let save = NSButton(title: "Сохранить", target: self, action: #selector(saveSettings)); save.keyEquivalent = "\r"
+        for button in [reset, cancel, save] { button.bezelStyle = .rounded }
+        let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let buttons = NSStackView(views: [reset, spacer, cancel, save]); buttons.spacing = 8; stack.addArrangedSubview(buttons)
+        for view in [hint, scroll, emptyHint, promptError, buttons] as [NSView] { view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        settingsSheet = sheet; window.beginSheet(sheet)
+        sheet.makeFirstResponder(promptEditor)
+    }
+    @objc func resetPrompt() { promptEditor.string = ""; promptError.stringValue = "" }
+    @objc func cancelSettings() {
+        if let sheet = settingsSheet { window.endSheet(sheet); sheet.orderOut(nil) }
+        settingsSheet = nil
+    }
+    @objc func saveSettings() {
+        let value = promptEditor.string
+        guard value.utf8.count <= 32768, !value.contains("\0") else {
+            promptError.stringValue = "Слишком длинный текст или недопустимый символ. Сократите инструкции."; return
+        }
+        agentPrompt = value; UserDefaults.standard.set(value, forKey: "agentPrompt")
+        send(["command": "set_agent_prompt", "prompt": value])
+        log("Инструкции сохранены. Применятся со следующего звонка.")
+        cancelSettings()
+    }
     func send(_ obj: [String: Any]) {
         guard let input = input, let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
         do { try input.write(contentsOf: data + Data([10])) }
@@ -258,7 +280,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         start()
     }
     func start() {
-        guard preview == nil else { return }
         let child = Process(); let incoming = Pipe(); let outgoing = Pipe(); let errors = Pipe()
         child.executableURL = root.appendingPathComponent("build/voice/venv/bin/python")
         child.arguments = ["-u", root.appendingPathComponent("scripts/bluetooth_conversation.py").path, "--run", "--system-gateway", "--desktop-control", "--agent-mode", "--agent-cwd", workdir.path]
@@ -266,7 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         child.currentDirectoryURL = root
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "\(NSHomeDirectory())/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        env["PYTHONUNBUFFERED"] = "1"; child.environment = env
+        env["PYTHONUNBUFFERED"] = "1"; env["W300_AGENT_PROMPT"] = agentPrompt; child.environment = env
         child.standardInput = incoming; child.standardOutput = outgoing; child.standardError = errors
         child.terminationHandler = { process in
             DispatchQueue.main.async {

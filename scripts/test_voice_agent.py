@@ -1,6 +1,6 @@
 import unittest
 from pathlib import Path
-from voice_agent import ApprovalBridge, server_command, thread_settings, activity, choose_model
+from voice_agent import ApprovalBridge, server_command, thread_settings, activity, choose_model, prompt_with_preferences, VOICE_INSTRUCTIONS, INSTRUCTIONS
 
 
 class App:
@@ -9,6 +9,16 @@ class App:
 
 
 class Tests(unittest.IsolatedAsyncioTestCase):
+    def test_custom_instructions_reach_agent_and_voice_preserving_defaults(self):
+        prompt='Обращайся ко мне на ты. Отвечай кратко.\nНе используй эмодзи.'
+        settings=thread_settings(Path(__file__).parent,prompt)
+        self.assertTrue(settings['developerInstructions'].startswith(INSTRUCTIONS))
+        self.assertTrue(settings['developerInstructions'].endswith(prompt))
+        self.assertTrue(prompt_with_preferences(VOICE_INSTRUCTIONS,prompt).endswith(prompt))
+        self.assertEqual(thread_settings(Path(__file__).parent,'')['developerInstructions'],INSTRUCTIONS)
+        for invalid in (None,12,'x\0y','я'*17000):
+            with self.assertRaises(ValueError):thread_settings(Path(__file__).parent,invalid)
+
     async def asyncSetUp(self):
         self.events = []; self.app = App()
         self.bridge = ApprovalBridge(lambda event, **values: self.events.append((event, values)))

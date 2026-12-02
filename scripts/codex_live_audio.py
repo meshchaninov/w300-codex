@@ -18,7 +18,7 @@ import wave
 from aiortc import RTCPeerConnection, RTCConfiguration, RTCSessionDescription
 from live_audio_pipe import LiveAudioPipe
 from realtime_audio import PcmTrack
-from voice_agent import ApprovalBridge, activity, choose_model, server_command, thread_settings, VOICE_INSTRUCTIONS
+from voice_agent import ApprovalBridge, activity, choose_model, server_command, thread_settings, VOICE_INSTRUCTIONS, validate_agent_prompt, prompt_with_preferences
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER_LINE_LIMIT = 16 * 1024 * 1024
@@ -29,7 +29,8 @@ async def open_server_process(command, log):
     # one JSON-RPC line. asyncio's 64 KiB default otherwise kills the reader.
     return await asyncio.create_subprocess_exec(
         *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=log, limit=SERVER_LINE_LIMIT)
+        stderr=log, limit=SERVER_LINE_LIMIT,
+        env={k:v for k,v in os.environ.items() if k != 'W300_AGENT_PROMPT'})
 
 
 def emit(event, **fields):
@@ -148,6 +149,7 @@ class AppServer:
 
 
 async def run(args):
+    custom_prompt = validate_agent_prompt(os.environ.get('W300_AGENT_PROMPT','')) if args.agent_mode else ''
     os.umask(0o077)
     args.output.mkdir(parents=True, exist_ok=True)
     # A coordinator may already own report.json in this directory. Reserve
@@ -178,6 +180,7 @@ async def run(args):
                   input_gain=args.input_gain, output_gain=args.output_gain,
                   device_output_volume=args.device_output_volume)
     report['agent_mode'] = args.agent_mode
+    report['custom_prompt_enabled'] = bool(custom_prompt.strip())
     report['agent_cwd'] = str(args.agent_cwd) if args.agent_mode else None
     report['tool_events'] = []
 
@@ -268,7 +271,7 @@ async def run(args):
     try:
         await app.call('initialize', dict(clientInfo=dict(name='w300_live_audio', version='1.0'), capabilities=dict(experimentalApi=True)))
         await app.send(dict(method='initialized', params={}))
-        settings = thread_settings(args.agent_cwd) if agent else dict(
+        settings = thread_settings(args.agent_cwd, custom_prompt) if agent else dict(
             cwd=str(ROOT / 'build/voice/runtime'), ephemeral=True, sandbox='read-only', approvalPolicy='never',
             baseInstructions='Voice conversation test. No tools or actions.',
             config={'web_search': 'disabled'}, environments=[])
@@ -283,7 +286,7 @@ async def run(args):
         await pc.setLocalDescription(await pc.createOffer())
         instructions = 'Ты голосовой собеседник. Дослушивай реплику целиком, не угадывай ещё не сказанные слова. Если пользователь перебивает, прекрати прежний ответ и слушай. Говори естественно по-русски, коротко, одной-двумя фразами. Не используй инструменты. Не говори до вопроса пользователя.'
         if agent:
-            instructions = VOICE_INSTRUCTIONS
+            instructions = prompt_with_preferences(VOICE_INSTRUCTIONS, custom_prompt)
             emit('agent_thread', thread_id=thread, cwd=settings['cwd'], sandbox=settings['sandbox'], model=result.get('model'))
         await app.call('thread/realtime/start', dict(
             threadId=thread, outputModality='audio', transport=dict(type='webrtc', sdp=pc.localDescription.sdp),
