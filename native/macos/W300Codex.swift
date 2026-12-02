@@ -85,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let folderButton = NSButton(title: "Выбрать папку…", target: nil, action: nil)
     let requestBox = NSStackView()
     let root: URL
+    let preview = Bundle.main.object(forInfoDictionaryKey: "W300PreviewMode") as? String
     var workdir: URL
 
     override init() {
@@ -106,6 +107,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item.button?.target = self; item.button?.action = #selector(statusClick)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         buildWindow(); render(); showWindow()
+        if preview != nil { showPreview() }
+    }
+
+    // Offline UI documentation mode: no process, radio, microphone or credentials.
+    func showPreview() {
+        autoApproveTools = false; autoApproveButton.isEnabled = false
+        workdir = URL(fileURLWithPath: "/Projects/MyAssistant")
+        window.title = "W300 Codex — UI preview"
+        state.receive(["event": "control_ready", "loader_version": 4])
+        transcript.string = "OFFLINE UI PREVIEW · Synthetic conversation\n\n"
+        if preview == "call" || preview == "approval" {
+            state.receive(["event": "voice_call_active"])
+            transcript.string += "You: Создай notes.txt со строкой Привет с W300i.\n\nCodex: Создаю файл в рабочей папке.\n\nTool · apply_patch\nnotes.txt created\n\nCodex: Файл создан, содержимое проверено.\n"
+        } else {
+            transcript.string += "Bluetooth: paired phone ready\n\nОткройте Codex в меню телефона.\nДождитесь соединения, затем говорите.\n"
+        }
+        if preview == "approval" {
+            state.receive(["event": "agent_request"])
+            pending = [["request_id": "preview", "method": "item/commandExecution/requestApproval", "params": ["command": "cat /Projects/Shared/notes.txt", "reason": "Прочитать файл за пределами рабочей папки", "availableDecisions": ["accept", "decline"]]]]
+            showNextRequest()
+        }
+        state.detail = "OFFLINE PREVIEW · Интерфейс с демонстрационными данными."
+        render(); connectButton.isEnabled = false; endButton.isEnabled = false; folderButton.isEnabled = false
+        let save = NSButton(title: "Сохранить снимок UI", target: self, action: #selector(savePreview))
+        save.bezelStyle = .rounded
+        window.toolbar = NSToolbar(identifier: "preview")
+        // A regular app menu command keeps the captured content identical to production layout.
+        let entry = NSMenuItem(title: "Сохранить снимок UI", action: #selector(savePreview), keyEquivalent: "s")
+        entry.target = self; NSApp.mainMenu?.items.first?.submenu?.addItem(entry)
+    }
+    @objc func savePreview() {
+        guard let mode = preview, let view = window.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let data = rep.representation(using: .png, properties: [:]) else { return }
+        let directory = root.appendingPathComponent("docs/images")
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: directory.appendingPathComponent("mac-" + mode + ".png"))
+            window.title = "W300 Codex — UI preview saved"
+        } catch { window.title = "Screenshot error: " + error.localizedDescription }
     }
 
     func buildWindow() {
@@ -280,6 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         start()
     }
     func start() {
+        guard preview == nil else { return }
         let child = Process(); let incoming = Pipe(); let outgoing = Pipe(); let errors = Pipe()
         child.executableURL = root.appendingPathComponent("build/voice/venv/bin/python")
         child.arguments = ["-u", root.appendingPathComponent("scripts/bluetooth_conversation.py").path, "--run", "--system-gateway", "--desktop-control", "--agent-mode", "--agent-cwd", workdir.path]
