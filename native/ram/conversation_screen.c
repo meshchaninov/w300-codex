@@ -94,9 +94,42 @@ int module_entry(const RamApi*a,void*state,u32 event,void*data){
         return pending;
     }else if(event==RAM_MESSAGE){
         RamMessage*m=data;
-        if(!m || m->request_size!=1 || m->request[0]>9 || !s->session)return -1;
+        if(!m || m->request_size!=1 || m->request[0]>11 || !s->session)return -1;
         if(m->request[0]==1)stop(s);
         const ConversationOwner*c=&s->session->owner;
+        if(m->request[0]==10){
+            /* Cached route-worker publication includes the guard and codec
+             * state at its last transition (including a pinned refusal). */
+            const RouteOwner*r=&c->route;u32 seq=r->sequence;
+            __asm__ volatile("" ::: "memory");
+            _Static_assert(sizeof(r->snapshot)<=sizeof(m->response),"Route snapshot fits reply");
+            if(!(seq&1))for(u32 i=0;i<sizeof(r->snapshot);i++)m->response[i]=((const volatile u8*)r->snapshot)[i];
+            __asm__ volatile("" ::: "memory");
+            if((seq&1) || seq!=r->sequence){
+                /* Diagnostic contention must not abort a live call. */
+                for(u32 i=0;i<sizeof(r->snapshot);i++)m->response[i]=i<4?255:0;
+            }
+            m->response_size=sizeof(r->snapshot);return 0;
+        }
+        if(m->request[0]==11){
+            /* Read-only RAM evidence. Saved versus current identity and all
+             * five route values; never call a provider or touch DSP/MMIO. */
+            const RouteOwner*r=&c->route;
+            const volatile u8*k=(const volatile u8*)0x4c0489e9;
+            const volatile u8*v=(const volatile u8*)0x4c048797;
+            u32 values[]={r->identity[0],r->identity[1],r->identity[2],r->identity[3],
+                r->backup[0],r->backup[1],r->backup[2],r->backup[3],r->backup[4],
+                r->expected[0],r->expected[1],r->expected[2],r->expected[3],r->expected[4],
+                *(volatile u8*)0x4c0495ca,*(volatile u32*)0x4c0495cc,
+                *(volatile u16*)0x4c0495d0,*(volatile u32*)0x4c0495d4,
+                (k[184]>>6)&3,(k[184]>>3)&7,v[0]>>2,v[1],(k[196]>>2)&1,
+                *(volatile u32*)0x4c04a748,*(volatile u32*)0x4c04a74c,
+                *(volatile u8*)0x4c0495c2,*(volatile u8*)0x4c04a741,
+                v[27],v[29],*(volatile u8*)0x4c04a738,*(volatile u8*)0x4c0495db};
+            _Static_assert(sizeof(values)<=sizeof(m->response),"Route details fit reply");
+            for(u32 i=0;i<sizeof(values);i++)m->response[i]=((const u8*)values)[i];
+            m->response_size=sizeof(values);return 0;
+        }
         if(m->request[0]==9){
             for(u32 i=0;i<sizeof(c->shared_audio);i++)
                 m->response[i]=((const u8*)c->shared_audio)[i];

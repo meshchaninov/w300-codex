@@ -20,8 +20,8 @@ import sys
 import threading
 import time
 
-from bluetooth_ram_transport import BluetoothRamSerial
-from conversation_ram_host import Bundle, ConversationHost
+from bluetooth_ram_transport import BluetoothRamSerial, AtCommandRejected
+from conversation_ram_host import Bundle, ConversationHost, ScreenStateChanged
 from ram_loader_host import ROOT, RamPhone
 from system_hfp_gateway import SystemHfpGateway
 
@@ -377,6 +377,15 @@ class CallRunner:
                     path=self.host.path_diagnostics()
                     self.report.setdefault('path_snapshots',[]).append(path)
                     self.notify('path_snapshot',snapshot=path)
+                    if phase in (6,12) and hasattr(self.host,'route_diagnostics'):
+                        try:
+                            route=self.host.route_diagnostics()
+                            if route is not None:self.report.setdefault('route_snapshots',[]).append(route)
+                        except (ScreenStateChanged,AtCommandRejected) as exc:
+                            # A read racing Back is not an audio failure. The
+                            # next normal observation must still prove cleanup.
+                            self.report.setdefault('route_read_errors',[]).append(str(exc))
+                            self.sleep(.25);continue
                     if hasattr(self.host,'shared_diagnostics'):
                         shared=self.host.shared_diagnostics()
                         self.report['shared_audio']=shared

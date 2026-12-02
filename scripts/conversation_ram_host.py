@@ -35,6 +35,12 @@ STOP_FIELDS = ('reason','phase','ui_ticks','dsp_phase','dsp_error','audio_active
                'hf_phase','sco_phase')
 SHARED_FIELDS = ('entries','total_ticks','current_ticks','maximum_ticks',
                  'recovered','refusal','last_count','last_mode')
+ROUTE_DETAIL_FIELDS = (
+    *(f'identity_saved_{i}' for i in range(4)),
+    *(f'backup_{i}' for i in range(5)), *(f'expected_{i}' for i in range(5)),
+    *(f'identity_current_{i}' for i in range(4)), *(f'current_{i}' for i in range(5)),
+    'callback_0','callback_1','active_paths','profile_index','audio_27','audio_29',
+    'accessory','bluetooth_flag')
 
 
 class ScreenStateChanged(RuntimeError):
@@ -54,6 +60,7 @@ class Package:
 class Bundle:
     providers: tuple
     screen: Package
+    route_diagnostics_available: bool = False
 
     @classmethod
     def load(cls, root=ROOT):
@@ -84,7 +91,8 @@ class Bundle:
                 meta['tag'] != screen_plan['tag'] or hashes != screen_plan['provider_packages'] or
                 hashes != screen_proof['provider_packages']):
             raise ValueError('Screen does not match verified provider bundle')
-        return cls(tuple(packages), Package('screen', blob, meta['tag']))
+        return cls(tuple(packages), Package('screen', blob, meta['tag']),
+                   screen_plan.get('route_diagnostics') is True)
 
 
 class ConversationHost:
@@ -257,6 +265,16 @@ class ConversationHost:
         if not self.prepared or not self.start_attempted:
             raise RuntimeError('No owned conversation for path diagnostics')
         return dict(zip(PATH_FIELDS, self._message(self.bundle.screen, len(PATH_FIELDS), 4)))
+
+    def route_diagnostics(self):
+        """Bounded cached worker state plus read-only native RAM, v8 screen."""
+        if not self.prepared or not self.start_attempted:
+            raise RuntimeError('No owned conversation for route diagnostics')
+        if not self.bundle.route_diagnostics_available:
+            return None
+        cached=self._message(self.bundle.screen,28,10)
+        details=dict(zip(ROUTE_DETAIL_FIELDS,self._message(self.bundle.screen,len(ROUTE_DETAIL_FIELDS),11)))
+        return dict(cached=list(cached),cached_available=cached[0]!=0xffffffff,details=details,atomic=False)
 
     def stop_diagnostics(self):
         """First native stop trigger, retained after the live flags change."""

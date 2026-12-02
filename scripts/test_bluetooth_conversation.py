@@ -94,6 +94,7 @@ class Tests(unittest.TestCase):
     def test_retains_first_stop_trigger_and_DSP_guard_evidence(self):
         runner = self.runner([frame(), frame(hf=5), frame(6, hf=5), frame(7), frame(11, done=True)])
         self.host.path_diagnostics = lambda: {'audio_active': 1}
+        self.host.route_diagnostics = lambda: {'cached_available': True, 'details': {'backup_4': 1}}
         self.host.dsp_diagnostics = lambda: {'sample_0': 16, 'sample_2': 1}
         self.host.stop_diagnostics = lambda: {'reason': 6, 'audio_active': 2}
         self.host.stop_paths = lambda: [{'index': 1, 'client_pid': 1234}]
@@ -102,6 +103,28 @@ class Tests(unittest.TestCase):
         self.assertEqual(report['stop_snapshots'], [{'reason': 6, 'audio_active': 2}])
         self.assertEqual(report['dsp_snapshots'], [{'sample_0': 16, 'sample_2': 1}])
         self.assertEqual(report['stop_path_records'], [[{'index': 1, 'client_pid': 1234}]])
+        self.assertEqual(report['route_snapshots'],
+                         [{'cached_available': True, 'details': {'backup_4': 1}}])
+
+    def test_route_read_racing_Back_waits_for_real_cleanup_proof(self):
+        from conversation_ram_host import ScreenStateChanged
+        runner=self.runner([frame(6,hf=5),frame(11,done=True)])
+        self.host.path_diagnostics=lambda: {'audio_active':1}
+        def closed():raise ScreenStateChanged('Back closed screen')
+        self.host.route_diagnostics=closed
+        report=runner.run()
+        self.assertEqual(report['route_read_errors'],['Back closed screen'])
+        self.assertTrue(report['native_cleanup_verified'])
+        self.assert_order('native_cleanup_verified','voice_release')
+
+    def test_pinned_route_evidence_saved_without_attempting_repair(self):
+        runner=self.runner([frame(12)])
+        self.host.path_diagnostics=lambda: {'route_error':7}
+        self.host.route_diagnostics=lambda: {'details': {'backup_4':0,'current_4':1}}
+        self.host.dsp_diagnostics=lambda: {'phase':5}
+        with self.assertRaises(CleanupHeld):runner.run()
+        self.assertEqual(runner.report['route_snapshots'],[{'details': {'backup_4':0,'current_4':1}}])
+        self.assertNotIn('native_stop',self.log);self.assertNotIn('voice_release',self.log)
 
     def test_stop_before_profile_ready_never_opens_microphone(self):
         runner = self.runner([frame(service=1), frame(7), frame(11, done=True)], stop_requested=lambda: True)
