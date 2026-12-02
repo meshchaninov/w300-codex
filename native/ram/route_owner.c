@@ -62,17 +62,20 @@ static u32 value(u32 i){
  if(i==1)return (codec[184]>>3)&7;
  return i==2?audio[0]>>2:audio[1];
 }
-static int intact(RouteOwner*o){
+static int intact_values(RouteOwner*o,u32 restored_pcm){
  u32 v[4];identity(v);
  if(guard() || current_kind()!=o->backup_kind)return 0;
 #ifdef CODEX_ROUTE_PCM_LINE
  for(u32 i=0;i<4;i++)if(v[i]!=o->identity[i])return 0;
- for(u32 i=0;i<ROUTE_FIELDS;i++)if(value(i)!=o->expected[i])return 0;
+ for(u32 i=0;i<ROUTE_FIELDS;i++)
+  if(value(i)!=((restored_pcm && i==4)?o->backup[i]:o->expected[i]))return 0;
 #else
+ (void)restored_pcm;
  for(u32 i=0;i<4;i++)if(v[i]!=o->identity[i] || value(i)!=o->expected[i])return 0;
 #endif
  return 1;
 }
+static int intact(RouteOwner*o){return intact_values(o,0);}
 static void publish(RouteOwner *o){
  u32 v[ROUTE_WORDS];for(u32 i=0;i<ROUTE_WORDS;i++)v[i]=0;
  v[0]=o->phase;v[1]=o->tag;v[2]=o->error;v[3]=o->native_status;
@@ -115,6 +118,19 @@ static int send_field(RouteOwner*o,u32 restoring){
 }
 static void restore_if_ready(RouteOwner*o){
  if(!o->cancel || !o->held || (o->phase!=HELD && o->phase!=WAIT_IDLE))return;
+#ifdef CODEX_ROUTE_PCM_LINE
+ /* Back/key tones can restore the saved PCM tristate before their own path
+  * closes. Cancellation runs only after DSP restoration. Wait for the other
+  * path to drain, then accept an already-restored PCM bit only with the exact
+  * saved owner, APF, guards and all four remaining values still intact.
+  * Never reapply our PCM drive or write over an unrelated route change. */
+ if(o->touched==5){
+  if(*(volatile u8*)0x4c0495c2>1){o->phase=WAIT_IDLE;return;}
+  if(value(4)!=o->expected[4] && intact_values(o,1)){
+   o->expected[4]=o->backup[4];o->touched=4;o->phase=WAIT_IDLE;
+  }
+ }
+#endif
  /* Restore our PCM drive choice before native AUC close can replace it.
   * The remaining gain/output selectors retain the original idle-only rule. */
  if(*(volatile u8*)0x4c0495c2
