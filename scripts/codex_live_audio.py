@@ -21,6 +21,15 @@ from realtime_audio import PcmTrack
 from voice_agent import ApprovalBridge, activity, choose_model, server_command, thread_settings, VOICE_INSTRUCTIONS
 
 ROOT = Path(__file__).resolve().parents[1]
+SERVER_LINE_LIMIT = 16 * 1024 * 1024
+
+
+async def open_server_process(command, log):
+    # Browser/tool results can include images or large accessibility trees in
+    # one JSON-RPC line. asyncio's 64 KiB default otherwise kills the reader.
+    return await asyncio.create_subprocess_exec(
+        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=log, limit=SERVER_LINE_LIMIT)
 
 
 def emit(event, **fields):
@@ -107,6 +116,7 @@ class AppServer:
 
     async def read(self):
         failure = 'Codex app server closed'
+        failure_type = 'EOF'
         try:
             while line := await self.process.stdout.readline():
                 obj = json.loads(line)
@@ -128,11 +138,13 @@ class AppServer:
             raise
         except Exception as exc:
             failure = str(exc)
+            failure_type = type(exc).__name__
         finally:
             for future in self.pending.values():
                 if not future.done(): future.set_exception(RuntimeError(failure))
             if not self.events.full():
-                self.events.put_nowait(dict(method='client/closed', params=dict(message=failure)))
+                self.events.put_nowait(dict(method='client/closed', params=dict(
+                    message=failure[:1000], error_type=failure_type)))
 
 
 async def run(args):
@@ -151,9 +163,7 @@ async def run(args):
     else:
         raise RuntimeError('No unused voice report filename available')
     log = (args.output / 'server.log').open('w')
-    process = await asyncio.create_subprocess_exec(
-        *server_command(args.agent_mode),
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=log)
+    process = await open_server_process(server_command(args.agent_mode), log)
     agent = ApprovalBridge(emit, auto_approve=args.auto_approve_tools) if args.agent_mode else None
     app = AppServer(process, agent.request if agent else None)
     pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
@@ -246,7 +256,14 @@ async def run(args):
                     report['tool_events'].append(visible)
             if method == 'thread/realtime/transcript/done': transcripts.append(event['params'])
             if method in ('thread/realtime/error', 'thread/realtime/closed', 'client/closed'):
-                report['backend_end_event'] = method; stopped.set(); return
+                report['backend_end_event'] = method
+                # Preserve why the transport stopped, not just the terminal
+                # event name. Never include tool payloads or SDP in this event.
+                params = event.get('params', {})
+                detail = {k: str(params[k])[:1000] for k in ('message', 'error_type', 'reason') if k in params}
+                report['backend_end_detail'] = detail
+                emit('voice_backend_ended', method=method, **detail)
+                stopped.set(); return
 
     try:
         await app.call('initialize', dict(clientInfo=dict(name='w300_live_audio', version='1.0'), capabilities=dict(experimentalApi=True)))

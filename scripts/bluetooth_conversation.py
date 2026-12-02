@@ -401,13 +401,24 @@ class CallRunner:
                 events = self.voice.poll()
                 if phase == 6 and self.live_at is None:
                     self.live_at = self.clock(); self.notify('voice_call_active')
-                stopping |= (not observation['screen_open'] or bool(status.get('stopping')) or
-                             phase in STOPPING_PHASES or self.stop_requested() or
-                             'audio_held_for_cleanup' in events or self.voice.finished())
+                causes = []
+                if phase in STOPPING_PHASES: causes.append('native_stopping')
+                if not observation['screen_open']: causes.append('phone_screen_closed')
+                if status.get('stopping'): causes.append('screen_stop_requested')
+                if self.stop_requested(): causes.append('desktop_stop_requested')
+                if 'voice_backend_ended' in events: causes.append('voice_backend_ended')
+                if 'audio_held_for_cleanup' in events: causes.append('voice_audio_stopped')
+                if self.voice.finished(): causes.append('voice_process_exited')
+                stopping |= bool(causes)
                 if self.live_at is None and self.clock() - started > 90:
-                    self.report['startup_timeout'] = True; stopping = True
+                    self.report['startup_timeout'] = True; stopping = True; causes.append('startup_timeout')
                 if self.maximum_seconds is not None and self.live_at is not None and self.clock() - self.live_at >= self.maximum_seconds:
-                    stopping = True
+                    stopping = True; causes.append('duration_limit')
+                if causes and 'stop_trigger' not in self.report:
+                    trigger = dict(causes=causes, phase=phase,
+                                   seconds_since_native_start=round(self.clock()-started,3))
+                    self.report['stop_trigger'] = trigger
+                    self.notify('call_stop_trigger', **trigger)
                 if stopping:
                     if stopping_since is None: stopping_since = self.clock()
                     self.stop_speech()

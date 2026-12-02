@@ -85,11 +85,27 @@ class Tests(unittest.TestCase):
     def test_backend_end_requests_native_stop_then_holds_until_DONE(self):
         runner = self.runner([frame(), frame(hf=5), frame(6, hf=5), frame(7), frame(11, done=True)])
         self.voice.backend_end_at = 3
-        runner.run()
+        report=runner.run()
+        self.assertEqual(report['stop_trigger']['causes'],['voice_audio_stopped'])
+        self.assertEqual(report['stop_trigger']['phase'],6)
         self.assertEqual(self.log.count('native_stop'), 1)
         self.assert_order('native_stop', 'native_cleanup_verified')
         self.assert_order('native_cleanup_verified', 'voice_release')
         self.assert_order('voice_release', 'screen_release')
+
+    def test_native_stop_is_not_reported_as_desktop_request(self):
+        runner=self.runner([frame(),frame(hf=5),frame(6,hf=5),frame(7),frame(11,done=True)])
+        report=runner.run()
+        self.assertEqual(report['stop_trigger']['causes'],['native_stopping'])
+        self.assertTrue(report['native_cleanup_verified'])
+
+    def test_explicit_desktop_stop_is_retained_before_native_cleanup(self):
+        checks=iter([False,False,False,False,True,True])
+        runner=self.runner([frame(),frame(hf=5),frame(6,hf=5),frame(7),frame(11,done=True)],
+                           stop_requested=lambda:next(checks,True))
+        report=runner.run()
+        self.assertIn('desktop_stop_requested',report['stop_trigger']['causes'])
+        self.assertTrue(report['native_cleanup_verified'])
 
     def test_retains_first_stop_trigger_and_DSP_guard_evidence(self):
         runner = self.runner([frame(), frame(hf=5), frame(6, hf=5), frame(7), frame(11, done=True)])

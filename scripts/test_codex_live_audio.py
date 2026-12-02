@@ -1,8 +1,9 @@
 import asyncio
 import json
 import unittest
+import sys
 
-from codex_live_audio import AppServer,arguments,watch_control,wait_audio_release,wait_audio_start
+from codex_live_audio import AppServer,arguments,watch_control,wait_audio_release,wait_audio_start,open_server_process
 from contextlib import redirect_stderr
 from io import StringIO
 
@@ -60,6 +61,29 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(received),1)
         self.assertEqual(self.client.events.qsize(),1)
         self.assertEqual((await self.client.events.get())['params']['turn']['id'],'t1')
+
+    async def test_reader_failure_preserves_reason_without_payload(self):
+        self.process.stdout.feed_data(b'not-json\n')
+        event=await asyncio.wait_for(self.client.events.get(),1)
+        self.assertEqual(event['method'],'client/closed')
+        self.assertEqual(event['params']['error_type'],'JSONDecodeError')
+        self.assertIn('Expecting value',event['params']['message'])
+
+    async def test_large_tool_result_does_not_end_transport_or_block_following_reply(self):
+        # Use the same subprocess factory as the real voice session. A 200 KiB
+        # tool result exceeds the previous StreamReader default of 64 KiB.
+        code="import json,sys; print(json.dumps({'method':'item/completed','params':{'item':{'type':'mcpToolCall','result':'x'*200000}}}),flush=True); req=json.loads(sys.stdin.readline()); print(json.dumps({'id':req['id'],'result':{'ok':True}}),flush=True); sys.stdin.read()"
+        process=await open_server_process([sys.executable,'-c',code],asyncio.subprocess.DEVNULL)
+        client=AppServer(process)
+        try:
+            event=await asyncio.wait_for(client.events.get(),5)
+            self.assertEqual(event['method'],'item/completed')
+            self.assertEqual(len(event['params']['item']['result']),200000)
+            self.assertEqual(await client.call('ping',{}),{'ok':True})
+            self.assertFalse(client.task.done())
+        finally:
+            process.stdin.close();await process.wait()
+            client.task.cancel();await asyncio.gather(client.task,return_exceptions=True)
 
 class ArgumentTests(unittest.TestCase):
     def test_network_observation_never_implies_audio_mode(self):
